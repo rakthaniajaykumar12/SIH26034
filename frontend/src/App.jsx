@@ -1,4 +1,4 @@
-import { useState } from "react";
+ import { useState } from "react";
 import "./App.css";
 
 function App() {
@@ -35,73 +35,362 @@ function App() {
     setLoading(false);
   };
 
+  const presentCount = result?.checks
+    ? Object.values(result.checks).filter(Boolean).length
+    : 0;
+
+  const totalCount = result?.checks
+    ? Object.keys(result.checks).length
+    : 0;
+
+  const isPass =
+    result?.overall_result?.toLowerCase().includes("pass");
+
   return (
     <div className="app">
-      <header>
-        <h1>Smart Package Compliance Checker</h1>
-        <p>Legal Metrology Compliance Checker</p>
+
+      {/* HEADER */}
+      <header className="header">
+        <div className="header-content">
+
+          <div className="badge">
+            AI-POWERED INSPECTION
+          </div>
+
+          <h1>
+            Smart Package Compliance Checker
+          </h1>
+
+          <p>
+            Automated Legal Metrology compliance verification
+            using package-label analysis.
+          </p>
+
+        </div>
       </header>
 
-      <main>
-        <div className="card">
-          <h2>Check Package</h2>
 
-          <input
-            type="file"
-            accept="image/*"
-            onChange={(e) => setFile(e.target.files[0])}
-          />
+      <main>
+
+        {/* UPLOAD SECTION */}
+        <div className="card upload-card">
+
+          <div className="section-heading">
+            <h2>Check Package</h2>
+
+            <p>
+              Upload a clear image of the package label
+              to verify mandatory information.
+            </p>
+          </div>
+
+
+          <div className="upload-box">
+
+            <div className="upload-icon">
+              ↑
+            </div>
+
+            <h3>
+              Upload Package Image
+            </h3>
+
+            <p>
+              Select a JPG, JPEG or PNG image.
+            </p>
+
+            <input
+              type="file"
+              accept="image/*"
+              onChange={(e) => {
+                setFile(e.target.files[0]);
+                setResult(null);
+              }}
+            />
+
+          </div>
+
 
           {file && (
-            <p className="filename">
-              Selected: {file.name}
-            </p>
+            <div className="selected-file">
+
+              <div>
+                <span className="file-label">
+                  Selected file
+                </span>
+
+                <strong>
+                  {file.name}
+                </strong>
+              </div>
+
+              <span className="file-check">
+                ✓
+              </span>
+
+            </div>
           )}
 
-          <button onClick={checkPackage} disabled={loading}>
-            {loading ? "Checking..." : "Check Compliance"}
+
+          <button
+            className="check-button"
+            onClick={checkPackage}
+            disabled={loading}
+          >
+
+            {loading ? (
+              <>
+                <span className="spinner"></span>
+                Analyzing Package...
+              </>
+            ) : (
+              "Check Compliance →"
+            )}
+
           </button>
+
         </div>
 
+
+        {/* RESULT */}
         {result && (
+
           <div className="result">
-            <h2>Compliance Result</h2>
 
             {result.error ? (
-              <p>{result.error}</p>
-            ) : (
-              <>
+
+              <div className="error-box">
+
+                <h3>
+                  Unable to complete analysis
+                </h3>
+
                 <p>
-                  <strong>Overall Result:</strong>{" "}
-                  {result.overall_result}
+                  {result.error}
                 </p>
 
-                <h3>Checks</h3>
+              </div>
 
-                {result.checks &&
-                  Object.entries(result.checks).map(([key, value]) => (
-                    <p key={key}>
-                      <strong>{key}:</strong>{" "}
-                      {value ? "✓ Present" : "✗ Missing"}
+            ) : (
+
+              <>
+
+                {/* RESULT HEADER */}
+
+                <div className="result-title">
+
+                  <div>
+                    <span className="result-label">
+                      INSPECTION REPORT
+                    </span>
+
+                    <h2>
+                      Compliance Analysis
+                    </h2>
+                  </div>
+
+                </div>
+
+
+                {/* BIG STATUS */}
+
+                <div
+                  className={`result-status ${
+                    isPass
+                      ? "result-pass"
+                      : "result-fail"
+                  }`}
+                >
+
+                  <div className="status-icon">
+                    {isPass ? "✓" : "✕"}
+                  </div>
+
+                  <div className="status-content">
+
+                    <span>
+                      OVERALL RESULT
+                    </span>
+
+                    <strong>
+                      {result.overall_result}
+                    </strong>
+
+                    <p>
+                      {isPass
+                        ? "The package satisfies the checked compliance requirements."
+                        : "The package has compliance issues that require attention."
+                      }
                     </p>
-                  ))}
+
+                  </div>
+
+                </div>
+
+
+                {/* SUMMARY */}
+
+                <div className="summary-grid">
+
+                  <div className="summary-card">
+
+                    <span>
+                      Fields Checked
+                    </span>
+
+                    <strong>
+                      {totalCount}
+                    </strong>
+
+                  </div>
+
+
+                  <div className="summary-card summary-success">
+
+                    <span>
+                      Present
+                    </span>
+
+                    <strong>
+                      {presentCount}
+                    </strong>
+
+                  </div>
+
+
+                  <div className="summary-card summary-danger">
+
+                    <span>
+                      Missing
+                    </span>
+
+                    <strong>
+                      {totalCount - presentCount}
+                    </strong>
+
+                  </div>
+
+                </div>
+
+
+                {/* FIELD CHECKS */}
+
+                {result.checks && (
+
+                  <div className="checks-section">
+
+                    <h3>
+                      Mandatory Field Checks
+                    </h3>
+
+                    <div className="checks-grid">
+
+                      {Object.entries(result.checks).map(
+                        ([key, value]) => (
+
+                          <div
+                            className={`check-item ${
+                              value
+                                ? "check-present"
+                                : "check-missing"
+                            }`}
+                            key={key}
+                          >
+
+                            <div className="check-icon">
+                              {value ? "✓" : "✕"}
+                            </div>
+
+                            <div className="check-text">
+
+                              <strong>
+                                {key}
+                              </strong>
+
+                              <span>
+                                {value
+                                  ? "Present"
+                                  : "Missing"}
+                              </span>
+
+                            </div>
+
+                          </div>
+
+                        )
+                      )}
+
+                    </div>
+
+                  </div>
+
+                )}
+
+
+                {/* MISSING INFORMATION */}
 
                 {result.missing_fields &&
                   result.missing_fields.length > 0 && (
-                    <>
-                      <h3>Missing Fields</h3>
+
+                    <div className="missing-section">
+
+                      <div className="missing-heading">
+
+                        <div className="warning-icon">
+                          !
+                        </div>
+
+                        <div>
+                          <h3>
+                            Missing Information
+                          </h3>
+
+                          <p>
+                            The following mandatory details
+                            were not detected.
+                          </p>
+                        </div>
+
+                      </div>
+
+
                       <ul>
-                        {result.missing_fields.map((field) => (
-                          <li key={field}>{field}</li>
-                        ))}
+
+                        {result.missing_fields.map(
+                          (field) => (
+
+                            <li key={field}>
+                              <span>
+                                !
+                              </span>
+
+                              {field}
+                            </li>
+
+                          )
+                        )}
+
                       </ul>
-                    </>
+
+                    </div>
+
                   )}
+
               </>
+
             )}
+
           </div>
+
         )}
+
       </main>
+
+
+      <footer>
+        Smart Package Compliance Checker • Legal Metrology
+      </footer>
+
     </div>
   );
 }
