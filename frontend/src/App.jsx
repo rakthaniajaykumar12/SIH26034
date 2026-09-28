@@ -1,4 +1,4 @@
- import { useState } from "react";
+import { useState } from "react";
 import "./App.css";
 
 function App() {
@@ -19,14 +19,23 @@ function App() {
     formData.append("file", file);
 
     try {
-      const response = await fetch("https://sih26034-backend-tbqt.onrender.com/check", {
-        method: "POST",
-        body: formData,
-      });
+      const response = await fetch(
+        "https://sih26034-backend-tbqt.onrender.com/check",
+        {
+          method: "POST",
+          body: formData,
+        }
+      );
+
+      if (!response.ok) {
+        throw new Error("Backend request failed");
+      }
 
       const data = await response.json();
       setResult(data);
     } catch (error) {
+      console.error(error);
+
       setResult({
         error: "Could not connect to the backend.",
       });
@@ -69,21 +78,23 @@ function App() {
         </div>
       </header>
 
-
       <main>
 
         {/* UPLOAD SECTION */}
         <div className="card upload-card">
 
           <div className="section-heading">
-            <h2>Check Package</h2>
+
+            <h2>
+              Check Package
+            </h2>
 
             <p>
               Upload a clear image of the package label
               to verify mandatory information.
             </p>
-          </div>
 
+          </div>
 
           <div className="upload-box">
 
@@ -110,11 +121,11 @@ function App() {
 
           </div>
 
-
           {file && (
             <div className="selected-file">
 
               <div>
+
                 <span className="file-label">
                   Selected file
                 </span>
@@ -122,6 +133,7 @@ function App() {
                 <strong>
                   {file.name}
                 </strong>
+
               </div>
 
               <span className="file-check">
@@ -130,7 +142,6 @@ function App() {
 
             </div>
           )}
-
 
           <button
             className="check-button"
@@ -150,7 +161,6 @@ function App() {
           </button>
 
         </div>
-
 
         {/* RESULT */}
         {result && (
@@ -176,10 +186,10 @@ function App() {
               <>
 
                 {/* RESULT HEADER */}
-
                 <div className="result-title">
 
                   <div>
+
                     <span className="result-label">
                       INSPECTION REPORT
                     </span>
@@ -187,13 +197,12 @@ function App() {
                     <h2>
                       Compliance Analysis
                     </h2>
+
                   </div>
 
                 </div>
 
-
                 {/* BIG STATUS */}
-
                 <div
                   className={`result-status ${
                     isPass
@@ -227,9 +236,7 @@ function App() {
 
                 </div>
 
-
                 {/* SUMMARY */}
-
                 <div className="summary-grid">
 
                   <div className="summary-card">
@@ -244,7 +251,6 @@ function App() {
 
                   </div>
 
-
                   <div className="summary-card summary-success">
 
                     <span>
@@ -256,7 +262,6 @@ function App() {
                     </strong>
 
                   </div>
-
 
                   <div className="summary-card summary-danger">
 
@@ -272,9 +277,7 @@ function App() {
 
                 </div>
 
-
                 {/* FIELD CHECKS */}
-
                 {result.checks && (
 
                   <div className="checks-section">
@@ -310,7 +313,8 @@ function App() {
                               <span>
                                 {value
                                   ? "Present"
-                                  : "Missing"}
+                                  : "Missing"
+                                }
                               </span>
 
                             </div>
@@ -326,9 +330,7 @@ function App() {
 
                 )}
 
-
                 {/* MISSING INFORMATION */}
-
                 {result.missing_fields &&
                   result.missing_fields.length > 0 && (
 
@@ -341,6 +343,7 @@ function App() {
                         </div>
 
                         <div>
+
                           <h3>
                             Missing Information
                           </h3>
@@ -349,10 +352,10 @@ function App() {
                             The following mandatory details
                             were not detected.
                           </p>
+
                         </div>
 
                       </div>
-
 
                       <ul>
 
@@ -360,11 +363,13 @@ function App() {
                           (field) => (
 
                             <li key={field}>
+
                               <span>
                                 !
                               </span>
 
                               {field}
+
                             </li>
 
                           )
@@ -385,7 +390,6 @@ function App() {
         )}
 
       </main>
-
 
       <footer>
         Smart Package Compliance Checker • Legal Metrology
