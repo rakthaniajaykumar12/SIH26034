@@ -19,7 +19,7 @@ function App() {
     formData.append("file", file);
 
     try {
-      const response = await fetch("http://127.0.0.1:8000/check", {
+      const response = await fetch("https://sih26034-backend-tbqt.onrender.com/check", {
         method: "POST",
         body: formData,
       });
