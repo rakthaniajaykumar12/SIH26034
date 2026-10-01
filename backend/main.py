@@ -1,46 +1,69 @@
-from fastapi import FastAPI, UploadFile, File
-from fastapi.middleware.cors import CORSMiddleware
-import cv2
-import pytesseract
 import os
 import re
+import uuid
+from pathlib import Path
 
-# --------------------------------------------------
-# TESSERACT OCR PATH
-# --------------------------------------------------
-pytesseract.pytesseract.tesseract_cmd = "tesseract"
+import cv2
+import pytesseract
+from PIL import Image
 
-# --------------------------------------------------
+from fastapi import FastAPI, File, UploadFile, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+
+
+# ============================================================
+# PROJECT SETTINGS
+# ============================================================
+
+BASE_DIR = Path(__file__).resolve().parent
+
+UPLOAD_DIR = BASE_DIR / "uploads"
+UPLOAD_DIR.mkdir(exist_ok=True)
+
+
+# ============================================================
+# TESSERACT OCR
+# ============================================================
+
+WINDOWS_TESSERACT_PATH = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+
+if os.path.exists(WINDOWS_TESSERACT_PATH):
+    pytesseract.pytesseract.tesseract_cmd = WINDOWS_TESSERACT_PATH
+
+
+# ============================================================
 # FASTAPI APPLICATION
-# --------------------------------------------------
+# ============================================================
+
 app = FastAPI(
     title="Smart Package Compliance Checker",
-    description="Legal Metrology Compliance Checker",
+    description="Legal Metrology Package Compliance Checker",
     version="1.0"
 )
 
-# --------------------------------------------------
-# CORS - ALLOW REACT FRONTEND
-# --------------------------------------------------
+
+# ============================================================
+# CORS
+# ============================================================
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:5174",
+        "http://127.0.0.1:5174",
+    ],
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# --------------------------------------------------
-# UPLOAD FOLDER
-# --------------------------------------------------
-UPLOAD_FOLDER = "uploads"
 
-os.makedirs(UPLOAD_FOLDER, exist_ok=True)
-
-
-# --------------------------------------------------
+# ============================================================
 # HOME
-# --------------------------------------------------
+# ============================================================
+
 @app.get("/")
 def home():
     return {
@@ -48,9 +71,10 @@ def home():
     }
 
 
-# --------------------------------------------------
+# ============================================================
 # HEALTH CHECK
-# --------------------------------------------------
+# ============================================================
+
 @app.get("/health")
 def health():
     return {
@@ -58,154 +82,547 @@ def health():
     }
 
 
-# --------------------------------------------------
-# OCR FUNCTION
-# --------------------------------------------------
-def extract_text(image_path):
-    image = cv2.imread(image_path)
+# ============================================================
+# IMAGE PREPROCESSING
+# ============================================================
+
+def preprocess_image(image_path):
+
+    image = cv2.imread(str(image_path))
 
     if image is None:
-        return ""
+        raise ValueError(
+            "Unable to read the uploaded image."
+        )
 
-    # Convert to grayscale
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-
-    # Improve image for OCR
-    gray = cv2.resize(
-        gray,
+    image = cv2.resize(
+        image,
         None,
         fx=2,
         fy=2,
         interpolation=cv2.INTER_CUBIC
     )
 
-    # Threshold
-    _, thresh = cv2.threshold(
-        gray,
-        0,
-        255,
-        cv2.THRESH_BINARY + cv2.THRESH_OTSU
+    gray = cv2.cvtColor(
+        image,
+        cv2.COLOR_BGR2GRAY
     )
 
-    # OCR
-    text = pytesseract.image_to_string(thresh)
+    gray = cv2.GaussianBlur(
+        gray,
+        (3, 3),
+        0
+    )
 
-    return text
+    processed = cv2.adaptiveThreshold(
+        gray,
+        255,
+        cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+        cv2.THRESH_BINARY,
+        31,
+        11
+    )
+
+    return processed
 
 
-# --------------------------------------------------
-# COMPLIANCE CHECK FUNCTION
-# --------------------------------------------------
-def check_compliance(text):
+# ============================================================
+# OCR
+# ============================================================
 
-    text_lower = text.lower()
+def run_ocr(image_path):
 
-    checks = {}
+    processed_image = preprocess_image(
+        image_path
+    )
+
+    text = pytesseract.image_to_string(
+        processed_image,
+        config="--oem 3 --psm 6"
+    )
+
+    data = pytesseract.image_to_data(
+        processed_image,
+        config="--oem 3 --psm 6",
+        output_type=pytesseract.Output.DICT
+    )
+
+    confidence_values = []
+
+    for value in data["conf"]:
+        try:
+            confidence = float(value)
+
+            if confidence >= 0:
+                confidence_values.append(
+                    confidence
+                )
+
+        except Exception:
+            pass
+
+    if confidence_values:
+        average_confidence = (
+            sum(confidence_values)
+            /
+            len(confidence_values)
+        )
+    else:
+        average_confidence = 0
+
+    return (
+        text,
+        round(average_confidence, 1)
+    )
+
+
+# ============================================================
+# EXTRACT PACKAGE INFORMATION
+# ============================================================
+
+def extract_package_information(text):
+
+    lines = text.splitlines()
+
+    clean_lines = []
+
+    for line in lines:
+
+        line = re.sub(
+            r"\s+",
+            " ",
+            line
+        ).strip()
+
+        if line:
+            clean_lines.append(line)
+
+    # PRODUCT NAME
+
+    product_name = None
+
+    for line in clean_lines:
+
+        if re.search(
+            r"PRODUCT\s*NAME",
+            line,
+            re.IGNORECASE
+        ):
+
+            product_name = re.sub(
+                r"PRODUCT\s*NAME\s*[:\-]?",
+                "",
+                line,
+                flags=re.IGNORECASE
+            ).strip()
+
+            break
+
+    if not product_name:
+
+        ignored_words = [
+            "MRP",
+            "MAXIMUM RETAIL",
+            "NET QUANTITY",
+            "NET QTY",
+            "MANUFACTURED",
+            "MANUFACTURER",
+            "BATCH",
+            "EXPIRY",
+            "BEST BEFORE",
+            "INGREDIENTS",
+            "FSSAI",
+            "CUSTOMER CARE"
+        ]
+
+        for line in clean_lines:
+
+            upper_line = line.upper()
+
+            if any(
+                word in upper_line
+                for word in ignored_words
+            ):
+                continue
+
+            if len(line) >= 3:
+                product_name = line
+                break
 
     # MRP
-    mrp_found = bool(
-        re.search(r"\bmrp\b", text_lower)
-        or re.search(r"₹\s*\d+", text_lower)
-        or re.search(r"rs\.?\s*\d+", text_lower)
-    )
 
-    checks["MRP"] = mrp_found
+    mrp = None
 
-    # Net Quantity
-    quantity_found = bool(
-        re.search(
-            r"\b(net\s*(wt|weight|quantity)|net\s*qty)\b",
-            text_lower
-        )
-        or re.search(r"\b\d+\s*(g|kg|ml|l)\b", text_lower)
-    )
+    mrp_patterns = [
 
-    checks["Net Quantity"] = quantity_found
+        r"M\.?\s*R\.?\s*P\.?\s*[:\-]?\s*(?:RS\.?|INR|₹)?\s*([0-9]+(?:\.[0-9]+)?)",
 
-    # Manufacturer Details
-    manufacturer_found = bool(
-        "manufactured by" in text_lower
-        or "manufactured" in text_lower
-        or "manufacturer" in text_lower
-        or "mfg" in text_lower
-    )
+        r"MAXIMUM\s+RETAIL\s+PRICE\s*[:\-]?\s*(?:RS\.?|INR|₹)?\s*([0-9]+(?:\.[0-9]+)?)",
 
-    checks["Manufacturer Details"] = manufacturer_found
+        r"₹\s*([0-9]+(?:\.[0-9]+)?)"
 
-    # Date of Manufacture / Packing
-    date_found = bool(
-        "mfg date" in text_lower
-        or "mfg." in text_lower
-        or "manufacturing date" in text_lower
-        or "date of manufacture" in text_lower
-        or "packed on" in text_lower
-        or "date of packing" in text_lower
-        or "exp" in text_lower
-        or "expiry" in text_lower
-    )
-
-    checks["Date of Manufacture/Packing"] = date_found
-
-    # Consumer Care Details
-    consumer_found = bool(
-        "customer care" in text_lower
-        or "consumer care" in text_lower
-        or "customer service" in text_lower
-        or "helpline" in text_lower
-        or "toll free" in text_lower
-        or "email" in text_lower
-        or "contact us" in text_lower
-    )
-
-    checks["Consumer Care Details"] = consumer_found
-
-    # Find missing fields
-    missing_fields = [
-        field
-        for field, status in checks.items()
-        if not status
     ]
 
-    # Overall result
-    if len(missing_fields) == 0:
-        overall_result = "COMPLIANT"
-    else:
-        overall_result = "NEEDS REVIEW"
+    for pattern in mrp_patterns:
 
-    return checks, missing_fields, overall_result
+        match = re.search(
+            pattern,
+            text,
+            re.IGNORECASE
+        )
 
+        if match:
 
-# --------------------------------------------------
-# CHECK PACKAGE
-# --------------------------------------------------
-@app.post("/check")
-async def check_package(file: UploadFile = File(...)):
+            mrp = "₹" + match.group(1)
 
-    # Create file path
-    file_path = os.path.join(
-        UPLOAD_FOLDER,
-        file.filename
+            break
+
+    # NET QUANTITY
+
+    net_quantity = None
+
+    quantity_pattern = (
+        r"(?:NET\s*(?:QTY|QUANTITY|WT|WEIGHT)|NET)"
+        r"\s*[:\-]?\s*"
+        r"([0-9]+(?:\.[0-9]+)?)"
+        r"\s*"
+        r"(KG|G|GM|GRAMS?|MG|ML|L|LTR|LITRE|LITRES?|"
+        r"PCS?|PIECES?|OZ|LB)"
     )
 
-    # Save uploaded image
-    contents = await file.read()
-
-    with open(file_path, "wb") as f:
-        f.write(contents)
-
-    # Extract OCR text
-    extracted_text = extract_text(file_path)
-
-    # Check compliance
-    checks, missing_fields, overall_result = check_compliance(
-        extracted_text
+    quantity_match = re.search(
+        quantity_pattern,
+        text,
+        re.IGNORECASE
     )
 
-    # Return result
+    if quantity_match:
+
+        number = quantity_match.group(1)
+        unit = quantity_match.group(2).upper()
+
+        net_quantity = (
+            number
+            + " "
+            + unit
+        )
+
+    # MANUFACTURER
+
+    manufacturer = None
+
+    for index, line in enumerate(clean_lines):
+
+        if re.search(
+            r"MANUFACTURED\s+BY|"
+            r"MANUFACTURER|"
+            r"MFD\.?\s*BY",
+            line,
+            re.IGNORECASE
+        ):
+
+            manufacturer = re.sub(
+                r"^(MANUFACTURED\s+BY|MANUFACTURER|MFD\.?\s*BY)"
+                r"\s*[:\-]?",
+                "",
+                line,
+                flags=re.IGNORECASE
+            ).strip()
+
+            if not manufacturer:
+
+                if index + 1 < len(clean_lines):
+
+                    manufacturer = (
+                        clean_lines[index + 1]
+                    )
+
+            break
+
     return {
-        "filename": file.filename,
-        "extracted_text": extracted_text,
-        "overall_result": overall_result,
-        "checks": checks,
-        "missing_fields": missing_fields
+
+        "product_name":
+            product_name,
+
+        "mrp":
+            mrp,
+
+        "net_quantity":
+            net_quantity,
+
+        "manufacturer":
+            manufacturer
+
     }
+
+
+# ============================================================
+# COMPLIANCE VALIDATION
+# ============================================================
+
+def validate_package(
+    package_information,
+    ocr_confidence
+):
+
+    checks = []
+
+    # Product Name
+
+    product_ok = bool(
+        package_information["product_name"]
+    )
+
+    checks.append({
+
+        "name":
+            "Product Name",
+
+        "passed":
+            product_ok,
+
+        "message":
+            "Product name detected"
+            if product_ok
+            else
+            "Product name not detected"
+
+    })
+
+    # MRP
+
+    mrp_ok = bool(
+        package_information["mrp"]
+    )
+
+    checks.append({
+
+        "name":
+            "MRP",
+
+        "passed":
+            mrp_ok,
+
+        "message":
+            "MRP detected"
+            if mrp_ok
+            else
+            "MRP not detected"
+
+    })
+
+    # Net Quantity
+
+    quantity_ok = bool(
+        package_information["net_quantity"]
+    )
+
+    checks.append({
+
+        "name":
+            "Net Quantity",
+
+        "passed":
+            quantity_ok,
+
+        "message":
+            "Net quantity detected"
+            if quantity_ok
+            else
+            "Net quantity not detected"
+
+    })
+
+    # Manufacturer
+
+    manufacturer_ok = bool(
+        package_information["manufacturer"]
+    )
+
+    checks.append({
+
+        "name":
+            "Manufacturer Details",
+
+        "passed":
+            manufacturer_ok,
+
+        "message":
+            "Manufacturer details detected"
+            if manufacturer_ok
+            else
+            "Manufacturer details not detected"
+
+    })
+
+    # CALCULATE SCORE
+
+    passed_checks = sum(
+        1
+        for check in checks
+        if check["passed"]
+    )
+
+    total_checks = len(checks)
+
+    field_score = (
+        passed_checks
+        /
+        total_checks
+    ) * 100
+
+    confidence_score = round(
+        (
+            field_score * 0.75
+        )
+        +
+        (
+            ocr_confidence * 0.25
+        )
+    )
+
+    # FINAL STATUS
+
+    if passed_checks == total_checks:
+        status = "COMPLIANT"
+    else:
+        status = "REVIEW REQUIRED"
+
+    return {
+
+        "status":
+            status,
+
+        "confidence_score":
+            confidence_score,
+
+        "checks":
+            checks,
+
+        "note":
+            "Demo rule set: required package "
+            "declaration fields detected by OCR."
+
+    }
+
+
+# ============================================================
+# MAIN CHECK API
+# ============================================================
+
+@app.post("/check")
+@app.post("/api/check")
+async def check_package(
+    file: UploadFile = File(...)
+):
+
+    allowed_extensions = {
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".webp"
+    }
+
+    original_filename = (
+        file.filename
+        or ""
+    )
+
+    extension = Path(
+        original_filename
+    ).suffix.lower()
+
+    if extension not in allowed_extensions:
+
+        raise HTTPException(
+            status_code=400,
+            detail=
+            "Please upload JPG, JPEG, PNG or WEBP image."
+        )
+
+    # CREATE UNIQUE FILE NAME
+
+    unique_filename = (
+        uuid.uuid4().hex
+        +
+        extension
+    )
+
+    image_path = (
+        UPLOAD_DIR
+        /
+        unique_filename
+    )
+
+    try:
+
+        # SAVE IMAGE
+
+        file_content = await file.read()
+
+        image_path.write_bytes(
+            file_content
+        )
+
+        # VERIFY IMAGE
+
+        with Image.open(image_path) as image:
+            image.verify()
+
+        # OCR
+
+        text, ocr_confidence = run_ocr(
+            image_path
+        )
+
+        # EXTRACT INFORMATION
+
+        package_information = (
+            extract_package_information(
+                text
+            )
+        )
+
+        # VALIDATE
+
+        validation = validate_package(
+            package_information,
+            ocr_confidence
+        )
+
+        # SEND RESULT TO FRONTEND
+
+        return {
+
+            "success":
+                True,
+
+            "filename":
+                original_filename,
+
+            "ocr_confidence":
+                ocr_confidence,
+
+            "raw_text":
+                text,
+
+            "fields":
+                package_information,
+
+            "validation":
+                validation
+
+        }
+
+    except Exception as error:
+
+        raise HTTPException(
+            status_code=500,
+            detail=
+            f"Processing failed: {str(error)}"
+        )
+
+
+# ============================================================
+# END
+# ============================================================
