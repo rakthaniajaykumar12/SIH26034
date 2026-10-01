@@ -12,11 +12,10 @@ from fastapi.middleware.cors import CORSMiddleware
 
 
 # ============================================================
-# PROJECT SETTINGS
+# SETTINGS
 # ============================================================
 
 BASE_DIR = Path(__file__).resolve().parent
-
 UPLOAD_DIR = BASE_DIR / "uploads"
 UPLOAD_DIR.mkdir(exist_ok=True)
 
@@ -25,14 +24,14 @@ UPLOAD_DIR.mkdir(exist_ok=True)
 # TESSERACT OCR
 # ============================================================
 
-WINDOWS_TESSERACT_PATH = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+WINDOWS_TESSERACT = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 
-if os.path.exists(WINDOWS_TESSERACT_PATH):
-    pytesseract.pytesseract.tesseract_cmd = WINDOWS_TESSERACT_PATH
+if os.path.exists(WINDOWS_TESSERACT):
+    pytesseract.pytesseract.tesseract_cmd = WINDOWS_TESSERACT
 
 
 # ============================================================
-# FASTAPI APPLICATION
+# FASTAPI
 # ============================================================
 
 app = FastAPI(
@@ -48,12 +47,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:5174",
-        "http://127.0.0.1:5174",
-    ],
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -72,7 +66,7 @@ def home():
 
 
 # ============================================================
-# HEALTH CHECK
+# HEALTH
 # ============================================================
 
 @app.get("/health")
@@ -91,10 +85,9 @@ def preprocess_image(image_path):
     image = cv2.imread(str(image_path))
 
     if image is None:
-        raise ValueError(
-            "Unable to read the uploaded image."
-        )
+        raise ValueError("Unable to read uploaded image.")
 
+    # Make text larger
     image = cv2.resize(
         image,
         None,
@@ -103,17 +96,20 @@ def preprocess_image(image_path):
         interpolation=cv2.INTER_CUBIC
     )
 
+    # Convert to grayscale
     gray = cv2.cvtColor(
         image,
         cv2.COLOR_BGR2GRAY
     )
 
+    # Remove noise
     gray = cv2.GaussianBlur(
         gray,
         (3, 3),
         0
     )
 
+    # Improve text
     processed = cv2.adaptiveThreshold(
         gray,
         255,
@@ -132,17 +128,17 @@ def preprocess_image(image_path):
 
 def run_ocr(image_path):
 
-    processed_image = preprocess_image(
-        image_path
-    )
+    processed = preprocess_image(image_path)
 
+    # Extract text
     text = pytesseract.image_to_string(
-        processed_image,
+        processed,
         config="--oem 3 --psm 6"
     )
 
+    # OCR confidence
     data = pytesseract.image_to_data(
-        processed_image,
+        processed,
         config="--oem 3 --psm 6",
         output_type=pytesseract.Output.DICT
     )
@@ -150,120 +146,108 @@ def run_ocr(image_path):
     confidence_values = []
 
     for value in data["conf"]:
-        try:
-            confidence = float(value)
 
-            if confidence >= 0:
-                confidence_values.append(
-                    confidence
-                )
+        try:
+            value = float(value)
+
+            if value >= 0:
+                confidence_values.append(value)
 
         except Exception:
             pass
 
     if confidence_values:
-        average_confidence = (
+
+        ocr_confidence = (
             sum(confidence_values)
             /
             len(confidence_values)
         )
+
     else:
-        average_confidence = 0
+
+        ocr_confidence = 0
 
     return (
         text,
-        round(average_confidence, 1)
+        round(ocr_confidence, 1)
     )
 
 
 # ============================================================
-# EXTRACT PACKAGE INFORMATION
+# PRODUCT NAME
 # ============================================================
 
-def extract_package_information(text):
+def extract_product_name(text):
 
-    lines = text.splitlines()
+    lines = [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip()
+    ]
 
-    clean_lines = []
+    # Look for explicit Product Name
+    for line in lines:
+
+        match = re.search(
+            r"PRODUCT\s*NAME\s*[:\-]?\s*(.+)",
+            line,
+            re.IGNORECASE
+        )
+
+        if match:
+            return match.group(1).strip()
+
+    # Otherwise use first useful line
+    ignored = [
+        "MRP",
+        "MAXIMUM RETAIL PRICE",
+        "NET QUANTITY",
+        "NET QTY",
+        "MANUFACTURED",
+        "MANUFACTURER",
+        "BATCH",
+        "EXPIRY",
+        "INGREDIENTS",
+        "NUTRITION",
+        "FSSAI"
+    ]
 
     for line in lines:
 
-        line = re.sub(
-            r"\s+",
-            " ",
-            line
-        ).strip()
+        upper = line.upper()
 
-        if line:
-            clean_lines.append(line)
+        if any(word in upper for word in ignored):
+            continue
 
-    # PRODUCT NAME
+        if len(line) >= 3:
+            return line
 
-    product_name = None
+    return None
 
-    for line in clean_lines:
 
-        if re.search(
-            r"PRODUCT\s*NAME",
-            line,
-            re.IGNORECASE
-        ):
+# ============================================================
+# MRP
+# ============================================================
 
-            product_name = re.sub(
-                r"PRODUCT\s*NAME\s*[:\-]?",
-                "",
-                line,
-                flags=re.IGNORECASE
-            ).strip()
+def extract_mrp(text):
 
-            break
+    patterns = [
 
-    if not product_name:
+        r"(?:M\.?\s*R\.?\s*P\.?)\s*[:\-]?\s*"
+        r"(?:₹|RS\.?|INR|\$)?\s*"
+        r"([0-9]+(?:\.[0-9]+)?)",
 
-        ignored_words = [
-            "MRP",
-            "MAXIMUM RETAIL",
-            "NET QUANTITY",
-            "NET QTY",
-            "MANUFACTURED",
-            "MANUFACTURER",
-            "BATCH",
-            "EXPIRY",
-            "BEST BEFORE",
-            "INGREDIENTS",
-            "FSSAI",
-            "CUSTOMER CARE"
-        ]
+        r"MAXIMUM\s+RETAIL\s+PRICE\s*[:\-]?\s*"
+        r"(?:₹|RS\.?|INR|\$)?\s*"
+        r"([0-9]+(?:\.[0-9]+)?)",
 
-        for line in clean_lines:
+        r"₹\s*([0-9]+(?:\.[0-9]+)?)",
 
-            upper_line = line.upper()
-
-            if any(
-                word in upper_line
-                for word in ignored_words
-            ):
-                continue
-
-            if len(line) >= 3:
-                product_name = line
-                break
-
-    # MRP
-
-    mrp = None
-
-    mrp_patterns = [
-
-        r"M\.?\s*R\.?\s*P\.?\s*[:\-]?\s*(?:RS\.?|INR|₹)?\s*([0-9]+(?:\.[0-9]+)?)",
-
-        r"MAXIMUM\s+RETAIL\s+PRICE\s*[:\-]?\s*(?:RS\.?|INR|₹)?\s*([0-9]+(?:\.[0-9]+)?)",
-
-        r"₹\s*([0-9]+(?:\.[0-9]+)?)"
-
+        r"\$\s*([0-9]+(?:\.[0-9]+)?)"
     ]
 
-    for pattern in mrp_patterns:
+    for pattern in patterns:
 
         match = re.search(
             pattern,
@@ -273,91 +257,125 @@ def extract_package_information(text):
 
         if match:
 
-            mrp = "₹" + match.group(1)
+            value = match.group(1)
 
-            break
+            if "$" in match.group(0):
+                return "$" + value
 
-    # NET QUANTITY
+            return "₹" + value
 
-    net_quantity = None
+    return None
 
-    quantity_pattern = (
+
+# ============================================================
+# NET QUANTITY
+# ============================================================
+
+def extract_net_quantity(text):
+
+    pattern = (
         r"(?:NET\s*(?:QTY|QUANTITY|WT|WEIGHT)|NET)"
         r"\s*[:\-]?\s*"
         r"([0-9]+(?:\.[0-9]+)?)"
         r"\s*"
-        r"(KG|G|GM|GRAMS?|MG|ML|L|LTR|LITRE|LITRES?|"
-        r"PCS?|PIECES?|OZ|LB)"
+        r"(KG|G|GM|GRAMS?|MG|ML|L|LTR|"
+        r"LITRE|LITRES?|OZ|LB|"
+        r"FL\s*OZ|PCS?|PIECES?)"
     )
 
-    quantity_match = re.search(
-        quantity_pattern,
+    match = re.search(
+        pattern,
         text,
         re.IGNORECASE
     )
 
-    if quantity_match:
+    if match:
 
-        number = quantity_match.group(1)
-        unit = quantity_match.group(2).upper()
+        number = match.group(1)
+        unit = match.group(2).upper()
 
-        net_quantity = (
-            number
+        return f"{number} {unit}"
+
+    # Try common quantity formats
+    fallback = re.search(
+        r"\b([0-9]+(?:\.[0-9]+)?)\s*"
+        r"(KG|G|GM|ML|L|OZ|LB|PCS)\b",
+        text,
+        re.IGNORECASE
+    )
+
+    if fallback:
+
+        return (
+            fallback.group(1)
             + " "
-            + unit
+            + fallback.group(2).upper()
         )
 
-    # MANUFACTURER
+    return None
 
-    manufacturer = None
 
-    for index, line in enumerate(clean_lines):
+# ============================================================
+# MANUFACTURER
+# ============================================================
 
-        if re.search(
-            r"MANUFACTURED\s+BY|"
+def extract_manufacturer(text):
+
+    lines = [
+        line.strip()
+        for line in text.splitlines()
+        if line.strip()
+    ]
+
+    for index, line in enumerate(lines):
+
+        match = re.search(
+            r"(?:MANUFACTURED\s*BY|"
             r"MANUFACTURER|"
-            r"MFD\.?\s*BY",
+            r"MFD\.?\s*BY|"
+            r"MANUFACTURED\s*FOR)"
+            r"\s*[:\-]?\s*(.*)",
             line,
             re.IGNORECASE
-        ):
+        )
 
-            manufacturer = re.sub(
-                r"^(MANUFACTURED\s+BY|MANUFACTURER|MFD\.?\s*BY)"
-                r"\s*[:\-]?",
-                "",
-                line,
-                flags=re.IGNORECASE
-            ).strip()
+        if match:
 
-            if not manufacturer:
+            value = match.group(1).strip()
 
-                if index + 1 < len(clean_lines):
+            if value:
+                return value
 
-                    manufacturer = (
-                        clean_lines[index + 1]
-                    )
+            if index + 1 < len(lines):
+                return lines[index + 1]
 
-            break
+    return None
+
+
+# ============================================================
+# EXTRACT ALL INFORMATION
+# ============================================================
+
+def extract_package_information(text):
 
     return {
 
         "product_name":
-            product_name,
+            extract_product_name(text),
 
         "mrp":
-            mrp,
+            extract_mrp(text),
 
         "net_quantity":
-            net_quantity,
+            extract_net_quantity(text),
 
         "manufacturer":
-            manufacturer
-
+            extract_manufacturer(text)
     }
 
 
 # ============================================================
-# COMPLIANCE VALIDATION
+# COMPLIANCE CHECK
 # ============================================================
 
 def validate_package(
@@ -367,95 +385,85 @@ def validate_package(
 
     checks = []
 
-    # Product Name
+    # --------------------------------------------------------
+    # PRODUCT NAME
+    # --------------------------------------------------------
 
     product_ok = bool(
         package_information["product_name"]
     )
 
     checks.append({
-
-        "name":
-            "Product Name",
-
-        "passed":
-            product_ok,
-
+        "name": "Product Name",
+        "passed": product_ok,
         "message":
             "Product name detected"
             if product_ok
             else
             "Product name not detected"
-
     })
 
+
+    # --------------------------------------------------------
     # MRP
+    # --------------------------------------------------------
 
     mrp_ok = bool(
         package_information["mrp"]
     )
 
     checks.append({
-
-        "name":
-            "MRP",
-
-        "passed":
-            mrp_ok,
-
+        "name": "MRP",
+        "passed": mrp_ok,
         "message":
             "MRP detected"
             if mrp_ok
             else
             "MRP not detected"
-
     })
 
-    # Net Quantity
+
+    # --------------------------------------------------------
+    # NET QUANTITY
+    # --------------------------------------------------------
 
     quantity_ok = bool(
         package_information["net_quantity"]
     )
 
     checks.append({
-
-        "name":
-            "Net Quantity",
-
-        "passed":
-            quantity_ok,
-
+        "name": "Net Quantity",
+        "passed": quantity_ok,
         "message":
             "Net quantity detected"
             if quantity_ok
             else
             "Net quantity not detected"
-
     })
 
-    # Manufacturer
+
+    # --------------------------------------------------------
+    # MANUFACTURER
+    # --------------------------------------------------------
 
     manufacturer_ok = bool(
         package_information["manufacturer"]
     )
 
     checks.append({
-
-        "name":
-            "Manufacturer Details",
-
-        "passed":
-            manufacturer_ok,
-
+        "name": "Manufacturer Details",
+        "passed": manufacturer_ok,
         "message":
             "Manufacturer details detected"
             if manufacturer_ok
             else
             "Manufacturer details not detected"
-
     })
 
-    # CALCULATE SCORE
+
+    # --------------------------------------------------------
+    # SCORE
+    # --------------------------------------------------------
 
     passed_checks = sum(
         1
@@ -465,53 +473,79 @@ def validate_package(
 
     total_checks = len(checks)
 
-    field_score = (
-        passed_checks
-        /
-        total_checks
-    ) * 100
-
-    confidence_score = round(
-        (
-            field_score * 0.75
-        )
-        +
-        (
-            ocr_confidence * 0.25
-        )
+    compliance_percentage = round(
+        (passed_checks / total_checks) * 100
     )
 
-    # FINAL STATUS
+
+    # Confidence score combines:
+    # 75% field completeness
+    # 25% OCR confidence
+
+    confidence_score = round(
+        (compliance_percentage * 0.75)
+        +
+        (ocr_confidence * 0.25)
+    )
+
+
+    # --------------------------------------------------------
+    # STATUS
+    # --------------------------------------------------------
 
     if passed_checks == total_checks:
+
         status = "COMPLIANT"
+
     else:
+
         status = "REVIEW REQUIRED"
+
+
+    # --------------------------------------------------------
+    # MISSING FIELDS
+    # --------------------------------------------------------
+
+    missing_fields = [
+        check["name"]
+        for check in checks
+        if not check["passed"]
+    ]
+
 
     return {
 
         "status":
             status,
 
+        "compliance_percentage":
+            compliance_percentage,
+
         "confidence_score":
             confidence_score,
+
+        "passed_checks":
+            passed_checks,
+
+        "total_checks":
+            total_checks,
+
+        "missing_fields":
+            missing_fields,
 
         "checks":
             checks,
 
         "note":
-            "Demo rule set: required package "
-            "declaration fields detected by OCR."
-
+            "Demo rule set based on detected package declarations."
     }
 
 
 # ============================================================
-# MAIN CHECK API
+# CHECK API
 # ============================================================
 
 @app.post("/check")
-@app.post("/api/check")
 async def check_package(
     file: UploadFile = File(...)
 ):
@@ -524,8 +558,7 @@ async def check_package(
     }
 
     original_filename = (
-        file.filename
-        or ""
+        file.filename or ""
     )
 
     extension = Path(
@@ -540,7 +573,6 @@ async def check_package(
             "Please upload JPG, JPEG, PNG or WEBP image."
         )
 
-    # CREATE UNIQUE FILE NAME
 
     unique_filename = (
         uuid.uuid4().hex
@@ -554,48 +586,47 @@ async def check_package(
         unique_filename
     )
 
+
     try:
 
-        # SAVE IMAGE
-
+        # Save image
         file_content = await file.read()
 
         image_path.write_bytes(
             file_content
         )
 
-        # VERIFY IMAGE
 
+        # Verify image
         with Image.open(image_path) as image:
             image.verify()
 
-        # OCR
 
+        # OCR
         text, ocr_confidence = run_ocr(
             image_path
         )
 
-        # EXTRACT INFORMATION
 
+        # Extract
         package_information = (
             extract_package_information(
                 text
             )
         )
 
-        # VALIDATE
 
+        # Compliance
         validation = validate_package(
             package_information,
             ocr_confidence
         )
 
-        # SEND RESULT TO FRONTEND
 
+        # Response
         return {
 
-            "success":
-                True,
+            "success": True,
 
             "filename":
                 original_filename,
@@ -611,8 +642,8 @@ async def check_package(
 
             "validation":
                 validation
-
         }
+
 
     except Exception as error:
 
@@ -623,6 +654,13 @@ async def check_package(
         )
 
 
-# ============================================================
-# END
-# ============================================================
+    finally:
+
+        # Delete uploaded image after processing
+        try:
+
+            if image_path.exists():
+                image_path.unlink()
+
+        except Exception:
+            pass

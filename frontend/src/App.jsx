@@ -1,549 +1,731 @@
 import { useRef, useState } from "react";
 import "./App.css";
 
-const API_URL = "http://127.0.0.1:8000";
-
-function CheckIcon({ passed = true }) {
-  return (
-    <span className={`check-icon ${passed ? "pass" : "fail"}`}>
-      {passed ? "✓" : "!"}
-    </span>
-  );
-}
+const API_URL =
+  import.meta.env.VITE_API_URL ||
+  "http://127.0.0.1:8000";
 
 function App() {
-  const [file, setFile] = useState(null);
-  const [preview, setPreview] = useState("");
-  const [result, setResult] = useState(null);
+
+  const fileInputRef = useRef(null);
+
+  const [selectedFile, setSelectedFile] = useState(null);
+  const [preview, setPreview] = useState(null);
+
   const [loading, setLoading] = useState(false);
+  const [stage, setStage] = useState("upload");
+
+  const [result, setResult] = useState(null);
   const [error, setError] = useState("");
 
-  const inputRef = useRef(null);
 
-  // Select image
-  const chooseFile = (event) => {
-    const selected = event.target.files?.[0];
+  // ==========================================================
+  // SELECT IMAGE
+  // ==========================================================
 
-    if (!selected) return;
+  const handleFile = (file) => {
 
-    setFile(selected);
-    setPreview(URL.createObjectURL(selected));
+    if (!file) return;
+
+    setSelectedFile(file);
+
+    setPreview(
+      URL.createObjectURL(file)
+    );
+
     setResult(null);
     setError("");
+    setStage("preview");
   };
 
-  // Send image to FastAPI backend
-  const scanProduct = async () => {
-    if (!file) {
-      setError("Please select a product image first.");
+
+  // ==========================================================
+  // FILE INPUT
+  // ==========================================================
+
+  const handleFileChange = (event) => {
+
+    const file = event.target.files?.[0];
+
+    handleFile(file);
+  };
+
+
+  // ==========================================================
+  // DRAG & DROP
+  // ==========================================================
+
+  const handleDrop = (event) => {
+
+    event.preventDefault();
+
+    const file = event.dataTransfer.files?.[0];
+
+    handleFile(file);
+  };
+
+
+  // ==========================================================
+  // CHECK COMPLIANCE
+  // ==========================================================
+
+  const checkCompliance = async () => {
+
+    if (!selectedFile) {
+      setError("Please upload a package image first.");
       return;
     }
 
     setLoading(true);
     setError("");
+    setStage("scanning");
 
     const formData = new FormData();
-    formData.append("file", file);
+
+    formData.append(
+      "file",
+      selectedFile
+    );
 
     try {
-      const response = await fetch(`${API_URL}/check`, {
-        method: "POST",
-        body: formData,
-      });
+
+      // Small delay so scanning screen is visible
+      await new Promise(
+        resolve => setTimeout(resolve, 800)
+      );
+
+      setStage("analysis");
+
+      const response = await fetch(
+        `${API_URL}/check`,
+        {
+          method: "POST",
+          body: formData
+        }
+      );
 
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(data.detail || "Unable to process image.");
+
+        throw new Error(
+          data.detail ||
+          "Unable to process image."
+        );
       }
 
       setResult(data);
+
+      setStage("result");
+
     } catch (err) {
+
       setError(
-        `${err.message}. Make sure the FastAPI backend is running.`
+        err.message ||
+        "Something went wrong."
       );
+
+      setStage("preview");
+
     } finally {
+
       setLoading(false);
     }
   };
 
-  // Reset
-  const reset = () => {
-    setFile(null);
-    setPreview("");
+
+  // ==========================================================
+  // RESET
+  // ==========================================================
+
+  const resetScan = () => {
+
+    setSelectedFile(null);
+    setPreview(null);
     setResult(null);
     setError("");
+    setStage("upload");
 
-    if (inputRef.current) {
-      inputRef.current.value = "";
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
     }
   };
 
-  const fields = result?.fields;
-  const checks = result?.validation?.checks || [];
 
-  return (
-    <div className="app-shell">
+  // ==========================================================
+  // UPLOAD SCREEN
+  // ==========================================================
 
-      {/* HEADER */}
-      <header className="topbar">
+  if (stage === "upload") {
 
-        <div className="brand">
+    return (
 
-          <div className="brand-mark">
+      <div className="app">
+
+        <header className="header">
+
+          <div className="brand-icon">
             ✓
           </div>
 
           <div>
-            <div className="brand-title">
+            <h1>
               Smart Package
-            </div>
+            </h1>
 
-            <div className="brand-subtitle">
+            <p>
               Compliance Checker
-            </div>
+            </p>
           </div>
 
-        </div>
+        </header>
 
-        <div className="connection">
-          <span></span>
-          Backend Connected
-        </div>
+
+        <main className="home">
+
+          <div className="hero">
+
+            <span className="badge">
+              AI-POWERED OCR
+            </span>
+
+            <h2>
+              Check Package
+              <br />
+              Compliance
+            </h2>
+
+            <p>
+              Upload a package image and
+              automatically verify important
+              declaration details.
+            </p>
+
+          </div>
+
+
+          <div
+            className="upload-card"
+            onDragOver={(e) =>
+              e.preventDefault()
+            }
+            onDrop={handleDrop}
+            onClick={() =>
+              fileInputRef.current?.click()
+            }
+          >
+
+            <div className="upload-icon">
+              ↑
+            </div>
+
+            <h3>
+              Scan Package
+            </h3>
+
+            <p>
+              Take a photo or upload
+              a package image
+            </p>
+
+            <button
+              className="primary-button"
+              type="button"
+            >
+              Choose Image
+            </button>
+
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              hidden
+              onChange={handleFileChange}
+            />
+
+          </div>
+
+
+          <div className="features">
+
+            <div>
+              <span>✓</span>
+              OCR Text Extraction
+            </div>
+
+            <div>
+              <span>✓</span>
+              Automated Checks
+            </div>
+
+            <div>
+              <span>✓</span>
+              Compliance Score
+            </div>
+
+          </div>
+
+        </main>
+
+      </div>
+    );
+  }
+
+
+  // ==========================================================
+  // PREVIEW / SCANNING
+  // ==========================================================
+
+  if (
+    stage === "preview" ||
+    stage === "scanning" ||
+    stage === "analysis"
+  ) {
+
+    return (
+
+      <div className="app">
+
+        <header className="scan-header">
+
+          <button
+            onClick={resetScan}
+            className="back-button"
+          >
+            ←
+          </button>
+
+          <h2>
+            Scan Package
+          </h2>
+
+          <div />
+
+        </header>
+
+
+        <main className="scan-page">
+
+          <div className="camera-frame">
+
+            {preview && (
+              <img
+                src={preview}
+                alt="Package"
+              />
+            )}
+
+            <div className="scan-corners" />
+
+            {loading && (
+              <div className="scan-overlay">
+
+                <div className="scanner-line" />
+
+                <div className="loading-circle">
+                  ◌
+                </div>
+
+                <strong>
+                  {stage === "scanning"
+                    ? "Scanning package..."
+                    : "Analyzing package..."
+                  }
+                </strong>
+
+                <span>
+                  Reading package information
+                </span>
+
+              </div>
+            )}
+
+          </div>
+
+
+          {!loading && (
+
+            <div className="bottom-panel">
+
+              <h3>
+                Package image ready
+              </h3>
+
+              <p>
+                Make sure the package text
+                is clearly visible.
+              </p>
+
+              <button
+                className="primary-button full"
+                onClick={checkCompliance}
+              >
+                Check Compliance
+              </button>
+
+              <button
+                className="secondary-button full"
+                onClick={resetScan}
+              >
+                Choose Another Image
+              </button>
+
+            </div>
+
+          )}
+
+        </main>
+
+      </div>
+    );
+  }
+
+
+  // ==========================================================
+  // RESULT SCREEN
+  // ==========================================================
+
+  const validation =
+    result?.validation || {};
+
+  const fields =
+    result?.fields || {};
+
+  const checks =
+    validation.checks || [];
+
+
+  return (
+
+    <div className="app">
+
+      <header className="scan-header">
+
+        <button
+          onClick={resetScan}
+          className="back-button"
+        >
+          ←
+        </button>
+
+        <h2>
+          Compliance Result
+        </h2>
+
+        <div />
 
       </header>
 
 
-      <main className="main">
+      <main className="result-page">
 
-        {/* ================= HOME / UPLOAD PAGE ================= */}
+        <div className="result-title">
 
-        {!result ? (
+          <span className="small-badge">
+            ANALYSIS COMPLETE
+          </span>
 
-          <>
+          <h2>
+            Compliance Result
+          </h2>
 
-            {/* HERO */}
+          <p>
+            Package information extracted
+            using OCR.
+          </p>
 
-            <section className="hero">
+        </div>
 
-              <p className="eyebrow">
-                AI + OCR + IMAGE PROCESSING
-              </p>
 
-              <h1>
-                Check package compliance
-                <br />
-                in seconds.
-              </h1>
+        {/* ================================================= */}
+        {/* PACKAGE IMAGE */}
+        {/* ================================================= */}
 
-              <p className="hero-copy">
-                Upload a clear package label and automatically
-                extract key declarations such as product name,
-                MRP, net quantity and manufacturer details.
-              </p>
+        {preview && (
 
-            </section>
+          <div className="result-image-card">
 
+            <img
+              src={preview}
+              alt="Scanned package"
+            />
 
-            {/* SCAN CARD */}
-
-            <section className="scan-card">
-
-              <div className="scan-card-head">
-
-                <div>
-
-                  <h2>
-                    Scan Product
-                  </h2>
-
-                  <p>
-                    Upload a package image to start the
-                    compliance check.
-                  </p>
-
-                </div>
-
-                <div className="step-badge">
-                  01
-                </div>
-
-              </div>
-
-
-              {/* FILE INPUT */}
-
-              <input
-                ref={inputRef}
-                type="file"
-                accept="image/png,image/jpeg,image/webp"
-                onChange={chooseFile}
-                hidden
-              />
-
-
-              {/* UPLOAD AREA */}
-
-              {!preview ? (
-
-                <button
-                  className="dropzone"
-                  onClick={() =>
-                    inputRef.current?.click()
-                  }
-                >
-
-                  <div className="upload-icon">
-                    ↑
-                  </div>
-
-                  <strong>
-                    Upload product image
-                  </strong>
-
-                  <span>
-                    JPG, PNG or WEBP • clear label recommended
-                  </span>
-
-                </button>
-
-              ) : (
-
-                <div className="preview-wrap">
-
-                  <img
-                    src={preview}
-                    alt="Selected package"
-                  />
-
-                  <button
-                    className="change-btn"
-                    onClick={() =>
-                      inputRef.current?.click()
-                    }
-                  >
-                    Change image
-                  </button>
-
-                </div>
-
-              )}
-
-
-              {/* ERROR */}
-
-              {error && (
-                <div className="error">
-                  {error}
-                </div>
-              )}
-
-
-              {/* SCAN BUTTON */}
-
-              <button
-                className="scan-btn"
-                onClick={scanProduct}
-                disabled={!file || loading}
-              >
-
-                {loading
-                  ? "SCANNING..."
-                  : "SCAN PRODUCT →"}
-
-              </button>
-
-            </section>
-
-
-            {/* FEATURES */}
-
-            <section className="feature-grid">
-
-              <div className="feature">
-
-                <span>◎</span>
-
-                <div>
-                  <b>Product & MRP</b>
-                  <small>OCR extraction</small>
-                </div>
-
-              </div>
-
-
-              <div className="feature">
-
-                <span>◫</span>
-
-                <div>
-                  <b>Quantity Check</b>
-                  <small>Declaration detection</small>
-                </div>
-
-              </div>
-
-
-              <div className="feature">
-
-                <span>▣</span>
-
-                <div>
-                  <b>Manufacturer</b>
-                  <small>Label extraction</small>
-                </div>
-
-              </div>
-
-
-              <div className="feature">
-
-                <span>✓</span>
-
-                <div>
-                  <b>Rule Validation</b>
-                  <small>Instant result</small>
-                </div>
-
-              </div>
-
-            </section>
-
-          </>
-
-        ) : (
-
-          /* ================= RESULT PAGE ================= */
-
-          <>
-
-            <section className="result-heading">
-
-              <button
-                className="back-btn"
-                onClick={reset}
-              >
-                ← New Scan
-              </button>
-
-              <p className="eyebrow">
-                COMPLIANCE RESULT
-              </p>
-
-              <h1>
-                {result.validation.status}
-              </h1>
-
-              <p>
-                OCR confidence:
-                {" "}
-                <b>
-                  {Math.round(result.ocr_confidence)}%
-                </b>
-              </p>
-
-            </section>
-
-
-            {/* RESULT CARDS */}
-
-            <section className="result-grid">
-
-              {/* PACKAGE DETAILS */}
-
-              <div className="result-card">
-
-                <h3>
-                  Detected Package Details
-                </h3>
-
-
-                <div className="detail-row">
-
-                  <span>
-                    Product Name
-                  </span>
-
-                  <b>
-                    {fields.product_name ||
-                      "Not detected"}
-                  </b>
-
-                </div>
-
-
-                <div className="detail-row">
-
-                  <span>
-                    MRP
-                  </span>
-
-                  <b>
-                    {fields.mrp ||
-                      "Not detected"}
-                  </b>
-
-                </div>
-
-
-                <div className="detail-row">
-
-                  <span>
-                    Net Quantity
-                  </span>
-
-                  <b>
-                    {fields.net_quantity ||
-                      "Not detected"}
-                  </b>
-
-                </div>
-
-
-                <div className="detail-row">
-
-                  <span>
-                    Manufacturer Details
-                  </span>
-
-                  <b>
-                    {fields.manufacturer ||
-                      "Not detected"}
-                  </b>
-
-                </div>
-
-              </div>
-
-
-              {/* VALIDATION */}
-
-              <div className="result-card">
-
-                <h3>
-                  Rule-Based Validation
-                </h3>
-
-
-                {checks.map((check) => (
-
-                  <div
-                    className="check-row"
-                    key={check.name}
-                  >
-
-                    <CheckIcon
-                      passed={check.passed}
-                    />
-
-                    <div>
-
-                      <b>
-                        {check.name}
-                      </b>
-
-                      <small>
-                        {check.message}
-                      </small>
-
-                    </div>
-
-                  </div>
-
-                ))}
-
-
-                <div
-                  className={`status-box ${
-                    result.validation.status ===
-                    "COMPLIANT"
-                      ? "good"
-                      : "review"
-                  }`}
-                >
-
-                  <strong>
-                    STATUS:{" "}
-                    {result.validation.status}
-                  </strong>
-
-                  <span>
-                    Confidence Score:
-                    {" "}
-                    <b>
-                      {
-                        result.validation
-                          .confidence_score
-                      }%
-                    </b>
-                  </span>
-
-                </div>
-
-              </div>
-
-            </section>
-
-
-            {/* OCR TEXT */}
-
-            <section className="raw-card">
-
-              <div className="raw-head">
-
-                <h3>
-                  OCR Text
-                </h3>
-
-                <span>
-                  AI + OCR
-                </span>
-
-              </div>
-
-
-              <pre>
-                {result.raw_text ||
-                  "No readable text found."}
-              </pre>
-
-
-              <p className="note">
-                {result.validation.note}
-              </p>
-
-            </section>
-
-
-            {/* NEW SCAN */}
-
-            <button
-              className="scan-btn bottom-btn"
-              onClick={reset}
-            >
-              SCAN ANOTHER PRODUCT →
-            </button>
-
-          </>
+          </div>
 
         )}
 
+
+        {/* ================================================= */}
+        {/* EXTRACTED INFORMATION */}
+        {/* ================================================= */}
+
+        <div className="card">
+
+          <div className="card-title">
+            Extracted Information
+          </div>
+
+
+          <div className="field">
+
+            <div>
+              <span>
+                Product Name
+              </span>
+
+              <strong>
+                {fields.product_name ||
+                  "Not detected"}
+              </strong>
+            </div>
+
+            <span className={
+              fields.product_name
+                ? "check"
+                : "cross"
+            }>
+              {fields.product_name
+                ? "✓"
+                : "×"}
+            </span>
+
+          </div>
+
+
+          <div className="field">
+
+            <div>
+              <span>
+                MRP
+              </span>
+
+              <strong>
+                {fields.mrp ||
+                  "Not detected"}
+              </strong>
+            </div>
+
+            <span className={
+              fields.mrp
+                ? "check"
+                : "cross"
+            }>
+              {fields.mrp
+                ? "✓"
+                : "×"}
+            </span>
+
+          </div>
+
+
+          <div className="field">
+
+            <div>
+              <span>
+                Net Quantity
+              </span>
+
+              <strong>
+                {fields.net_quantity ||
+                  "Not detected"}
+              </strong>
+            </div>
+
+            <span className={
+              fields.net_quantity
+                ? "check"
+                : "cross"
+            }>
+              {fields.net_quantity
+                ? "✓"
+                : "×"}
+            </span>
+
+          </div>
+
+
+          <div className="field">
+
+            <div>
+              <span>
+                Manufacturer Details
+              </span>
+
+              <strong>
+                {fields.manufacturer ||
+                  "Not detected"}
+              </strong>
+            </div>
+
+            <span className={
+              fields.manufacturer
+                ? "check"
+                : "cross"
+            }>
+              {fields.manufacturer
+                ? "✓"
+                : "×"}
+            </span>
+
+          </div>
+
+        </div>
+
+
+        {/* ================================================= */}
+        {/* CHECKLIST */}
+        {/* ================================================= */}
+
+        <div className="card">
+
+          <div className="card-title">
+            Compliance Checks
+          </div>
+
+          {checks.map(
+            (check, index) => (
+
+              <div
+                className="check-row"
+                key={index}
+              >
+
+                <span
+                  className={
+                    check.passed
+                      ? "check"
+                      : "cross"
+                  }
+                >
+                  {check.passed
+                    ? "✓"
+                    : "×"}
+                </span>
+
+                <div>
+
+                  <strong>
+                    {check.name}
+                  </strong>
+
+                  <small>
+                    {check.message}
+                  </small>
+
+                </div>
+
+              </div>
+
+            )
+          )}
+
+        </div>
+
+
+        {/* ================================================= */}
+        {/* SCORE */}
+        {/* ================================================= */}
+
+        <div
+          className={
+            validation.status === "COMPLIANT"
+              ? "status-card compliant"
+              : "status-card review"
+          }
+        >
+
+          <div className="status-heading">
+
+            <span>
+              STATUS
+            </span>
+
+            <strong>
+              {validation.status}
+            </strong>
+
+          </div>
+
+
+          <div className="score-area">
+
+            <div className="score-circle">
+
+              <span>
+                {validation.compliance_percentage}%
+              </span>
+
+            </div>
+
+
+            <div>
+
+              <h3>
+                Compliance Score
+              </h3>
+
+              <p>
+                {validation.passed_checks}
+                {" / "}
+                {validation.total_checks}
+                {" checks passed"}
+              </p>
+
+            </div>
+
+          </div>
+
+
+          <div className="confidence">
+
+            OCR Confidence:
+            <strong>
+              {result?.ocr_confidence ?? 0}%
+            </strong>
+
+          </div>
+
+
+          {validation.missing_fields?.length > 0 && (
+
+            <div className="missing">
+
+              <strong>
+                Missing Information
+              </strong>
+
+              {validation.missing_fields.map(
+                (item, index) => (
+
+                  <span key={index}>
+                    • {item}
+                  </span>
+
+                )
+              )}
+
+            </div>
+
+          )}
+
+        </div>
+
+
+        <button
+          className="primary-button full"
+          onClick={resetScan}
+        >
+          Scan Another Package
+        </button>
+
+
+        <p className="demo-note">
+          Demo rule set. Results are based on
+          information detected by OCR.
+        </p>
+
       </main>
-
-
-      {/* FOOTER */}
-
-      <footer>
-
-        <span>
-          Smart Package Compliance Checker
-        </span>
-
-        <span>
-          Automated • Reliable • Scalable
-        </span>
-
-      </footer>
 
     </div>
   );
