@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import "./App.css";
 
 const API_URL =
-  import.meta.env.VITE_API_URL || "https://complipack.onrender.com";
+  import.meta.env.VITE_API_URL || "http://localhost:8000";
 
 function App() {
   const [screen, setScreen] = useState("home");
@@ -625,23 +625,38 @@ function App() {
   // =========================================================
 
   const information =
-    result?.extracted_information || {};
+  result?.extracted_information || {};
 
-  const validation =
-    result?.validation || {};
+const validation =
+  result?.validation || {};
 
-  const checks =
-    validation?.checks || [];
+const checks =
+  validation?.checks || [];
 
-  const percentage =
-    Number(
-      validation?.compliance_percentage ??
-      result?.confidence_score ??
-      0
-    );
+// Convert backend PASS/FAIL into frontend passed/failed
+const normalizedChecks = checks.map((check) => ({
+  ...check,
+  passed:
+    check.status === "PASS" ||
+    check.status === "PASSED" ||
+    check.passed === true
+}));
 
-  const compliant =
-    validation?.status === "COMPLIANT";
+// Calculate passed checks directly from the actual checks
+const passedChecks = normalizedChecks.filter(
+  (check) => check.passed
+).length;
+
+const totalChecks = normalizedChecks.length || 4;
+
+// Calculate percentage from the checks
+const percentage =
+  totalChecks > 0
+    ? Math.round((passedChecks / totalChecks) * 100)
+    : 0;
+
+// Overall status
+const compliant = percentage === 100;
 
   return (
     <div className="app">
@@ -721,13 +736,7 @@ function App() {
             </div>
 
             <p>
-              {validation.passed_checks || 0}
-              {" "}
-              of
-              {" "}
-              {validation.total_checks || 4}
-              {" "}
-              checks passed
+              {passedChecks} of {totalChecks} checks passed
             </p>
 
           </div>
@@ -766,8 +775,9 @@ function App() {
             />
 
             <InfoRow
-              label="Manufacturer Details"
-              value={
+               label="Manufacturer Details"
+               value={
+                information.manufacturer ||
                 information.manufacturer_details
               }
             />
@@ -800,7 +810,7 @@ function App() {
 
           <div className="checks-list">
 
-            {checks.map((check, index) => (
+            {normalizedChecks.map((check, index) => (
 
               <div
                 className="check-row"

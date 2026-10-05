@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 import pytesseract
 
-from fastapi import FastAPI, File, UploadFile, HTTPException
+from fastapi import FastAPI, File, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
 
@@ -13,10 +13,10 @@ from fastapi.middleware.cors import CORSMiddleware
 # TESSERACT CONFIGURATION
 # ============================================================
 
-WINDOWS_TESSERACT = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+TESSERACT_PATH = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
 
-if os.path.exists(WINDOWS_TESSERACT):
-    pytesseract.pytesseract.tesseract_cmd = WINDOWS_TESSERACT
+if os.path.exists(TESSERACT_PATH):
+    pytesseract.pytesseract.tesseract_cmd = TESSERACT_PATH
 
 
 # ============================================================
@@ -25,7 +25,7 @@ if os.path.exists(WINDOWS_TESSERACT):
 
 app = FastAPI(
     title="Smart Package Compliance Checker",
-    description="Legal Metrology Compliance Checker using OCR and Rule-Based Validation",
+    description="Legal Metrology Compliance Checker",
     version="1.0"
 )
 
@@ -37,14 +37,14 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
-    allow_credentials=False,
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
 # ============================================================
-# BASIC ENDPOINTS
+# ROOT
 # ============================================================
 
 @app.get("/")
@@ -53,6 +53,10 @@ def root():
         "message": "Smart Package Compliance Checker Backend is Running!"
     }
 
+
+# ============================================================
+# HEALTH CHECK
+# ============================================================
 
 @app.get("/health")
 def health():
@@ -65,21 +69,33 @@ def health():
 # IMAGE PREPROCESSING
 # ============================================================
 
-def prepare_images(image):
+def preprocess_image(image_bytes):
     """
-    Creates only the useful OCR versions.
-
-    The image is resized to a reasonable maximum size so OCR
-    does not take unnecessarily long.
+    Prepare uploaded package image for OCR.
     """
 
+    image_array = np.frombuffer(
+        image_bytes,
+        np.uint8
+    )
+
+    image = cv2.imdecode(
+        image_array,
+        cv2.IMREAD_COLOR
+    )
+
+    if image is None:
+        raise ValueError("Could not read image")
+
+    # Resize very large images
     height, width = image.shape[:2]
 
-    # Limit very large camera images.
     max_width = 1800
 
     if width > max_width:
+
         scale = max_width / width
+
         new_width = int(width * scale)
         new_height = int(height * scale)
 
@@ -89,124 +105,193 @@ def prepare_images(image):
             interpolation=cv2.INTER_AREA
         )
 
-    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-
-    # Improve local contrast.
-    clahe = cv2.createCLAHE(
-        clipLimit=2.0,
-        tileGridSize=(8, 8)
+    # Convert to grayscale
+    gray = cv2.cvtColor(
+        image,
+        cv2.COLOR_BGR2GRAY
     )
 
-    enhanced = clahe.apply(gray)
-
-    # Light sharpening.
-    blurred = cv2.GaussianBlur(enhanced, (3, 3), 0)
-
-    sharpened = cv2.addWeighted(
-        enhanced,
-        1.5,
-        blurred,
-        -0.5,
+    # Reduce noise
+    gray = cv2.GaussianBlur(
+        gray,
+        (3, 3),
         0
     )
 
-    # Threshold version.
-    threshold = cv2.adaptiveThreshold(
-        sharpened,
+    # Improve contrast
+    processed = cv2.threshold(
+        gray,
+        0,
         255,
-        cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-        cv2.THRESH_BINARY,
-        31,
-        10
-    )
+        cv2.THRESH_BINARY + cv2.THRESH_OTSU
+    )[1]
 
-    return [
-        sharpened,
-        threshold
-    ]
+    return processed
 
 
 # ============================================================
 # OCR
 # ============================================================
 
-def perform_ocr(image):
+def perform_ocr(processed_image):
     """
-    Runs OCR using a small number of useful configurations.
+    OCR with automatic orientation detection.
 
-    This is intentionally limited to keep processing fast.
+    Tries:
+    0 degree
+    90 degree clockwise
+    180 degree
+    90 degree counter-clockwise
     """
 
-    images = prepare_images(image)
+    def run_ocr(
+        image,
+        config="--oem 3 --psm 6"
+    ):
 
-    results = []
+        text = pytesseract.image_to_string(
+            image,
+            config=config,
+            lang="eng"
+        )
 
-    configs = [
-        "--oem 3 --psm 6",
-        "--oem 3 --psm 11"
-    ]
+        return text.strip()
 
-    for img in images:
 
-        for config in configs:
+    def score_text(text):
 
-            try:
-                text = pytesseract.image_to_string(
-                    img,
-                    config=config,
-                    timeout=12
-                )
+        if not text:
+            return 0
 
-                if text and text.strip():
-                    results.append(text)
-
-            except Exception as error:
-                print("OCR error:", error)
-
-    if not results:
-        return ""
-
-    # Score OCR results based on useful package keywords,
-    # not simply number of characters.
-    useful_words = [
-        "mrp",
-        "maximum retail",
-        "net",
-        "quantity",
-        "qty",
-        "weight",
-        "manufactured",
-        "manufacturer",
-        "marketed",
-        "packed",
-        "g",
-        "kg",
-        "ml",
-        "l",
-        "rs",
-        "₹"
-    ]
-
-    def score_result(text):
         lower = text.lower()
 
-        keyword_score = sum(
-            1 for word in useful_words
-            if word in lower
+        keywords = [
+            "mrp",
+            "net quantity",
+            "net qty",
+            "manufactured",
+            "manufactured by",
+            "marketed",
+            "marketed by",
+            "packed",
+            "batch",
+            "best before",
+            "expiry",
+            "quantity",
+            "water",
+            "juice",
+            "milk",
+            "drink",
+            "ml",
+            "kg",
+            "fssai",
+            "rs"
+        ]
+
+        score = 0
+
+        for keyword in keywords:
+
+            if keyword in lower:
+                score += 2
+
+        characters = len(
+            re.sub(
+                r"[^A-Za-z0-9]",
+                "",
+                text
+            )
         )
 
-        line_score = len(
-            [line for line in text.splitlines() if line.strip()]
-        )
+        if characters >= 20:
+            score += 2
 
-        return keyword_score * 100 + min(len(text), 500) + line_score
+        if characters >= 50:
+            score += 2
 
-    best_result = max(
-        results,
-        key=score_result
+        if characters >= 100:
+            score += 2
+
+        return score
+
+
+    # --------------------------------------------------------
+    # ORIGINAL ORIENTATION
+    # --------------------------------------------------------
+
+    best_text = run_ocr(
+        processed_image
     )
 
-    return best_result.strip()
+    best_score = score_text(
+        best_text
+    )
+
+
+    # --------------------------------------------------------
+    # ROTATED IMAGES
+    # --------------------------------------------------------
+
+    rotations = [
+
+        cv2.rotate(
+            processed_image,
+            cv2.ROTATE_90_CLOCKWISE
+        ),
+
+        cv2.rotate(
+            processed_image,
+            cv2.ROTATE_180
+        ),
+
+        cv2.rotate(
+            processed_image,
+            cv2.ROTATE_90_COUNTERCLOCKWISE
+        )
+    ]
+
+
+    for rotated_image in rotations:
+
+        rotated_text = run_ocr(
+            rotated_image
+        )
+
+        rotated_score = score_text(
+            rotated_text
+        )
+
+        if rotated_score > best_score:
+
+            best_text = rotated_text
+            best_score = rotated_score
+
+
+    # --------------------------------------------------------
+    # FALLBACK OCR
+    # --------------------------------------------------------
+
+    if len(
+        re.sub(
+            r"[^A-Za-z0-9]",
+            "",
+            best_text
+        )
+    ) < 15:
+
+        fallback_text = run_ocr(
+            processed_image,
+            "--oem 3 --psm 11"
+        )
+
+        if len(
+            fallback_text
+        ) > len(best_text):
+
+            best_text = fallback_text
+
+
+    return best_text
 
 
 # ============================================================
@@ -218,523 +303,775 @@ def clean_text(text):
     if not text:
         return ""
 
-    text = text.replace("\r", "\n")
+    text = text.replace(
+        "\r",
+        "\n"
+    )
 
-    lines = []
+    # Remove excessive spaces
+    text = re.sub(
+        r"[ \t]+",
+        " ",
+        text
+    )
 
-    for line in text.split("\n"):
+    # Remove excessive blank lines
+    text = re.sub(
+        r"\n+",
+        "\n",
+        text
+    )
 
-        line = re.sub(r"[ \t]+", " ", line)
-        line = line.strip()
+    return text.strip()
 
-        if line:
-            lines.append(line)
 
-    return "\n".join(lines)
+def lines_from_text(text):
+
+    return [
+        line.strip()
+        for line in text.split("\n")
+        if line.strip()
+    ]
 
 
 # ============================================================
-# MRP EXTRACTION
+# PRODUCT NAME
 # ============================================================
 
-def extract_mrp(text):
+def extract_product_name(text):
 
-    if not text:
-        return None
+    lines = lines_from_text(text)
 
-    # Normalize common OCR mistakes.
-    normalized = text
-
-    normalized = normalized.replace("—", "-")
-    normalized = normalized.replace("–", "-")
-
+    # Strong labelled patterns
     patterns = [
 
-        # MRP ₹249
-        r"\bM\s*\.?\s*R\s*\.?\s*P\s*\.?"
-        r"\s*[:\-]?\s*"
-        r"(?:₹|RS\.?|INR)?\s*"
-        r"(\d{1,6}(?:\.\d{1,2})?)",
+        r"(?:product\s*name|product)\s*[:\-]\s*(.+)",
 
-        # MRP: Rs 249
-        r"\bMRP\b"
-        r"\s*[:\-]?\s*"
-        r"(?:RS\.?|INR|₹)?\s*"
-        r"(\d{1,6}(?:\.\d{1,2})?)",
-
-        # MAXIMUM RETAIL PRICE 249
-        r"MAXIMUM\s+RETAIL\s+PRICE"
-        r"\s*[:\-]?\s*"
-        r"(?:₹|RS\.?|INR)?\s*"
-        r"(\d{1,6}(?:\.\d{1,2})?)",
-
-        # Maximum Retail Price (Incl. of all taxes): Rs. 249
-        r"RETAIL\s+PRICE"
-        r".{0,40}?"
-        r"(?:₹|RS\.?|INR)\s*"
-        r"(\d{1,6}(?:\.\d{1,2})?)",
+        r"(?:name)\s*[:\-]\s*(.+)"
     ]
 
     for pattern in patterns:
 
         match = re.search(
             pattern,
-            normalized,
-            flags=re.IGNORECASE
+            text,
+            re.IGNORECASE
         )
 
         if match:
-            value = match.group(1)
 
-            return f"₹{value}"
+            value = match.group(1).strip()
 
-    # OCR sometimes reads MRP and price on separate lines.
-    lines = normalized.splitlines()
+            if is_valid_product_name(value):
 
-    for index, line in enumerate(lines):
-
-        if re.search(
-            r"\bM\s*\.?\s*R\s*\.?\s*P\b",
-            line,
-            re.IGNORECASE
-        ):
-
-            nearby = " ".join(
-                lines[index:index + 3]
-            )
-
-            match = re.search(
-                r"(?:₹|RS\.?|INR)?\s*"
-                r"(\d{2,6}(?:\.\d{1,2})?)",
-                nearby,
-                re.IGNORECASE
-            )
-
-            if match:
-                return f"₹{match.group(1)}"
-
-    return None
+                return value
 
 
-# ============================================================
-# NET QUANTITY EXTRACTION
-# ============================================================
+    # Words that should not be treated as product names
+    invalid_phrases = [
 
-def extract_quantity(text):
-
-    if not text:
-        return None
-
-    normalized = text
-
-    # Common OCR corrections.
-    normalized = re.sub(
-        r"\bNET\s*WT\b",
-        "NET WEIGHT",
-        normalized,
-        flags=re.IGNORECASE
-    )
-
-    normalized = re.sub(
-        r"\bNET\s*W\b",
-        "NET WEIGHT",
-        normalized,
-        flags=re.IGNORECASE
-    )
-
-    units = r"(kg|kgs|g|gm|gms|mg|l|litre|liter|litres|liters|ml)"
-
-    patterns = [
-
-        # NET QUANTITY 50 g
-        rf"\bNET\s+(?:QUANTITY|QTY|WEIGHT)\b"
-        rf"\s*[:\-]?\s*"
-        rf"(\d+(?:\.\d+)?)\s*{units}\b",
-
-        # NET WT. 50 g
-        rf"\bNET\s*WT\.?\b"
-        rf"\s*[:\-]?\s*"
-        rf"(\d+(?:\.\d+)?)\s*{units}\b",
-
-        # 50 g / 50g
-        rf"\b(\d+(?:\.\d+)?)\s*{units}\b"
+        "no added sugar",
+        "sugar free",
+        "zero sugar",
+        "low fat",
+        "low calorie",
+        "best before",
+        "use before",
+        "expiry",
+        "mrp",
+        "net quantity",
+        "net qty",
+        "manufactured by",
+        "marketed by",
+        "batch",
+        "fssai",
+        "ingredients",
+        "nutrition"
     ]
 
-    # First search specifically for NET quantity/weight.
-    for pattern in patterns[:2]:
 
-        match = re.search(
-            pattern,
-            normalized,
-            flags=re.IGNORECASE
-        )
-
-        if match:
-
-            value = match.group(1)
-            unit = match.group(2)
-
-            return f"{value} {unit}"
-
-    # Search normal quantities.
     candidates = []
 
-    for match in re.finditer(
-        patterns[2],
-        normalized,
-        flags=re.IGNORECASE
-    ):
 
-        value = match.group(1)
-        unit = match.group(2)
+    for line in lines:
 
-        try:
-            numeric_value = float(value)
-        except ValueError:
+        cleaned = line.strip()
+
+        if len(cleaned) < 3:
             continue
 
-        # Ignore dates such as 2026.
-        if numeric_value > 10000:
+        if len(cleaned) > 60:
+            continue
+
+        lower = cleaned.lower()
+
+        if any(
+            phrase in lower
+            for phrase in invalid_phrases
+        ):
+            continue
+
+        alpha_count = sum(
+            c.isalpha()
+            for c in cleaned
+        )
+
+        if alpha_count < 3:
+            continue
+
+        # Skip dates
+        if re.search(
+            r"\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}",
+            cleaned
+        ):
+            continue
+
+        # Skip MRP lines
+        if re.search(
+            r"\bmrp\b",
+            lower
+        ):
             continue
 
         candidates.append(
-            (match.start(), value, unit)
+            cleaned
         )
+
+
+    # Prefer common product words
+    product_keywords = [
+
+        "water",
+        "juice",
+        "drink",
+        "milk",
+        "oil",
+        "biscuit",
+        "cookie",
+        "chocolate",
+        "snack",
+        "rice",
+        "flour",
+        "tea",
+        "coffee",
+        "shampoo",
+        "soap",
+        "cream",
+        "paste",
+        "food"
+    ]
+
+
+    for candidate in candidates:
+
+        lower = candidate.lower()
+
+        if any(
+            word in lower
+            for word in product_keywords
+        ):
+
+            return candidate
+
 
     if candidates:
 
-        # Prefer a quantity near "NET".
-        for position, value, unit in candidates:
+        return candidates[0]
 
-            nearby_text = normalized[
-                max(0, position - 60):position
-            ]
 
-            if re.search(
-                r"\bNET\b|\bWEIGHT\b|\bQTY\b|\bQUANTITY\b",
-                nearby_text,
-                re.IGNORECASE
-            ):
-                return f"{value} {unit}"
+    return None
 
-        # Otherwise use the last reasonable package quantity.
-        _, value, unit = candidates[-1]
 
-        return f"{value} {unit}"
+def is_valid_product_name(value):
+
+    if not value:
+        return False
+
+    lower = value.lower()
+
+    bad_terms = [
+
+        "best before",
+        "use before",
+        "expiry",
+        "mrp",
+        "net quantity",
+        "manufactured by",
+        "marketed by",
+        "no added sugar",
+        "ingredients"
+    ]
+
+    if any(
+        term in lower
+        for term in bad_terms
+    ):
+        return False
+
+    alpha_count = sum(
+        c.isalpha()
+        for c in value
+    )
+
+    return alpha_count >= 3
+
+
+# ============================================================
+# MRP
+# ============================================================
+
+def extract_mrp(text):
+
+    patterns = [
+
+        r"mrp\s*(?:rs\.?|₹)?\s*[:\-]?\s*(?:rs\.?|₹)?\s*(\d+(?:\.\d{1,2})?)",
+
+        r"maximum\s*retail\s*price\s*(?:rs\.?|₹)?\s*[:\-]?\s*(\d+(?:\.\d{1,2})?)",
+
+        r"max\.?\s*retail\s*price\s*(?:rs\.?|₹)?\s*[:\-]?\s*(\d+(?:\.\d{1,2})?)"
+    ]
+
+
+    for pattern in patterns:
+
+        match = re.search(
+            pattern,
+            text,
+            re.IGNORECASE
+        )
+
+        if match:
+
+            value = match.group(1)
+
+            return "₹" + value
+
+
+    # Line-by-line MRP search
+    for line in lines_from_text(text):
+
+        lower = line.lower()
+
+        if "mrp" not in lower:
+            continue
+
+        match = re.search(
+            r"(?:₹|rs\.?|mrp)?\s*(\d+(?:\.\d{1,2})?)",
+            line,
+            re.IGNORECASE
+        )
+
+        if match:
+
+            number = match.group(1)
+
+            try:
+
+                amount = float(number)
+
+                if 1 <= amount <= 100000:
+
+                    return "₹" + number
+
+            except ValueError:
+                pass
+
 
     return None
 
 
 # ============================================================
-# MANUFACTURER EXTRACTION
+# NET QUANTITY
+# ============================================================
+
+def extract_net_quantity(text):
+
+    labelled_pattern = (
+        r"(?:net\s*(?:quantity|qty)|net\s*content)"
+        r"\s*[:\-]?\s*"
+        r"(\d+(?:\.\d+)?)"
+        r"\s*(kg|g|mg|l|ml)"
+    )
+
+
+    match = re.search(
+        labelled_pattern,
+        text,
+        re.IGNORECASE
+    )
+
+    if match:
+
+        return (
+            f"{match.group(1)} "
+            f"{match.group(2)}"
+        )
+
+
+    # General quantity detection
+    for line in lines_from_text(text):
+
+        match = re.search(
+            r"\b(\d+(?:\.\d+)?)\s*(kg|g|mg|l|ml)\b",
+            line,
+            re.IGNORECASE
+        )
+
+        if match:
+
+            number = match.group(1)
+
+            unit = match.group(2).lower()
+
+            # Avoid dates
+            if "/" in line:
+                continue
+
+            return (
+                f"{number} {unit}"
+            )
+
+
+    return None
+
+
+# ============================================================
+# MANUFACTURER
 # ============================================================
 
 def extract_manufacturer(text):
 
-    if not text:
-        return None
+    lines = lines_from_text(text)
 
-    lines = [
-        line.strip()
-        for line in text.splitlines()
-        if line.strip()
+    patterns = [
+
+        r"(?:manufactured\s*by|manufactured\s*&\s*marketed\s*by|manufactured\s+and\s+marketed\s+by)\s*[:\-]?\s*(.+)",
+
+        r"(?:marketed\s*by)\s*[:\-]?\s*(.+)",
+
+        r"(?:packed\s*by|packed\s*&\s*marketed\s*by)\s*[:\-]?\s*(.+)",
+
+        r"(?:manufactured\s*for)\s*[:\-]?\s*(.+)"
     ]
 
-    manufacturer_keywords = [
-        r"MANUFACTURED\s+BY",
-        r"MANUFACTURER",
-        r"MFG\.?\s*BY",
-        r"MADE\s+BY",
-        r"MARKETED\s+BY",
-        r"MANUFACTURED\s*&?\s*MARKETED\s+BY"
-    ]
 
-    # First: keyword and company on same line.
-    for index, line in enumerate(lines):
+    for pattern in patterns:
 
-        for keyword in manufacturer_keywords:
-
-            pattern = (
-                rf"(?:{keyword})"
-                r"\s*[:\-]?\s*(.*)"
-            )
-
-            match = re.search(
-                pattern,
-                line,
-                flags=re.IGNORECASE
-            )
-
-            if match:
-
-                value = match.group(1).strip()
-
-                # Remove obvious OCR punctuation.
-                value = re.sub(
-                    r"^[\s:,\-]+|[\s,;.\-]+$",
-                    "",
-                    value
-                )
-
-                if len(value) >= 3:
-                    return value
-
-                # Company name may be on the next line.
-                if index + 1 < len(lines):
-
-                    next_line = lines[index + 1].strip()
-
-                    if len(next_line) >= 3:
-                        return next_line
-
-    # Second: keyword may be split across OCR lines.
-    for index, line in enumerate(lines):
-
-        if re.search(
-            r"MANUFACTURED|MANUFACTURER|MFG|MARKETED",
-            line,
+        match = re.search(
+            pattern,
+            text,
             re.IGNORECASE
+        )
+
+        if match:
+
+            value = match.group(1).strip()
+
+            value = clean_manufacturer(
+                value
+            )
+
+            if value:
+
+                return value
+
+
+    # Check individual lines
+    for index, line in enumerate(lines):
+
+        lower = line.lower()
+
+        keywords = [
+
+            "manufactured by",
+
+            "marketed by",
+
+            "packed by",
+
+            "manufactured & marketed by",
+
+            "manufactured and marketed by"
+        ]
+
+
+        if any(
+            keyword in lower
+            for keyword in keywords
         ):
 
-            combined = line
+            after = re.sub(
+                r".*?(manufactured\s*by|marketed\s*by|packed\s*by)",
+                "",
+                line,
+                flags=re.IGNORECASE
+            ).strip(" :-")
+
+
+            if after:
+
+                value = clean_manufacturer(
+                    after
+                )
+
+                if value:
+
+                    return value
+
 
             if index + 1 < len(lines):
-                combined += " " + lines[index + 1]
 
-            match = re.search(
-                r"(?:MANUFACTURED|MANUFACTURER|MFG|MARKETED)"
-                r".{0,15}?"
-                r"(?:BY)?\s*[:\-]?\s*(.{3,120})",
-                combined,
-                flags=re.IGNORECASE
-            )
+                next_line = clean_manufacturer(
+                    lines[index + 1]
+                )
 
-            if match:
+                if next_line:
 
-                value = match.group(1).strip()
+                    return next_line
 
-                if len(value) >= 3:
-                    return value
+
+    return None
+
+
+def clean_manufacturer(value):
+
+    if not value:
+        return None
+
+    value = value.strip()
+
+    bad_terms = [
+
+        "best before",
+        "use before",
+        "expiry",
+        "expires",
+        "expiry date",
+        "mrp",
+        "net quantity",
+        "net qty",
+        "batch"
+    ]
+
+    lower = value.lower()
+
+    if any(
+        term in lower
+        for term in bad_terms
+    ):
+        return None
+
+
+    # Reject date-only values
+    if re.fullmatch(
+        r"[\s\-:]*\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}[\s\-:]*",
+        value
+    ):
+        return None
+
+
+    alpha_count = sum(
+        c.isalpha()
+        for c in value
+    )
+
+    if alpha_count < 3:
+        return None
+
+
+    return value
+
+
+# ============================================================
+# BATCH NUMBER
+# ============================================================
+
+def extract_batch_number(text):
+
+    patterns = [
+
+        r"(?:batch\s*(?:no|number|code)?|lot\s*(?:no|number)?)\s*[:\-]?\s*([A-Z0-9][A-Z0-9\-\/]{2,})"
+    ]
+
+
+    for pattern in patterns:
+
+        match = re.search(
+            pattern,
+            text,
+            re.IGNORECASE
+        )
+
+        if match:
+
+            value = match.group(1).strip()
+
+            if re.fullmatch(
+                r"\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}",
+                value
+            ):
+                continue
+
+            return value
+
 
     return None
 
 
 # ============================================================
-# PRODUCT NAME EXTRACTION
+# EXPIRY / BEST BEFORE
 # ============================================================
 
-def extract_product_name(text):
+def extract_expiry_date(text):
 
-    if not text:
-        return None
+    patterns = [
 
-    lines = text.splitlines()
+        r"(?:best\s*before|use\s*before|expiry\s*date|exp\.?\s*date|expires?)\s*[:\-]?\s*([0-9]{1,2}[\/\-][0-9]{1,2}[\/\-][0-9]{2,4})",
 
-    ignored_patterns = [
-        r"\bMRP\b",
-        r"M\.R\.P",
-        r"MAXIMUM\s+RETAIL",
-        r"\bNET\b",
-        r"\bQUANTITY\b",
-        r"\bQTY\b",
-        r"\bWEIGHT\b",
-        r"MANUFACTURED",
-        r"MANUFACTURER",
-        r"MARKETED\s+BY",
-        r"\bBATCH\b",
-        r"\bBATCH\s*NO",
-        r"\bBARCODE\b",
-        r"\bEXPIRY\b",
-        r"\bEXPIRES\b",
-        r"\bPACKED\b",
-        r"\bBEST\s+BEFORE\b",
-        r"\bINGREDIENTS\b",
-        r"\bDIRECTIONS\b",
-        r"\bHOW\s+TO\s+USE\b",
-        r"\bCAUTION\b",
-        r"\bWARNING\b",
-        r"\bSTORAGE\b"
+        r"(?:best\s*before|use\s*before|expiry\s*date|exp\.?\s*date|expires?)\s*[:\-]?\s*([0-9]{1,2}[\/\-][A-Za-z]{3,9}[\/\-][0-9]{2,4})"
     ]
 
-    candidates = []
 
-    for index, line in enumerate(lines):
+    for pattern in patterns:
 
-        line = line.strip()
-
-        if not line:
-            continue
-
-        cleaned = re.sub(
-            r"[^A-Za-z0-9₹&().,\- ]",
-            "",
-            line
-        ).strip()
-
-        if len(cleaned) < 4:
-            continue
-
-        lower_line = cleaned.lower()
-
-        # Ignore technical information.
-        if any(
-            re.search(
-                pattern,
-                lower_line,
-                re.IGNORECASE
-            )
-            for pattern in ignored_patterns
-        ):
-            continue
-
-        letters = sum(
-            char.isalpha()
-            for char in cleaned
+        match = re.search(
+            pattern,
+            text,
+            re.IGNORECASE
         )
 
-        numbers = sum(
-            char.isdigit()
-            for char in cleaned
-        )
+        if match:
 
-        if letters < 3:
-            continue
+            return match.group(1)
 
-        if numbers > letters:
-            continue
 
-        # Ignore barcode-like lines.
-        if numbers >= 6:
-            continue
-
-        # Ignore very long paragraphs.
-        if len(cleaned) > 100:
-            continue
-
-        candidates.append(cleaned)
-
-    if not candidates:
-        return None
-
-    # Product names are commonly near the beginning of OCR text.
-    return candidates[0]
+    return None
 
 
 # ============================================================
-# PACKAGE INFORMATION
+# EXTRACT ALL INFORMATION
 # ============================================================
 
-def extract_package_information(text):
+def extract_information(text):
 
-    product_name = extract_product_name(text)
-    mrp = extract_mrp(text)
-    quantity = extract_quantity(text)
-    manufacturer = extract_manufacturer(text)
+    product_name = extract_product_name(
+        text
+    )
+
+    mrp = extract_mrp(
+        text
+    )
+
+    net_quantity = extract_net_quantity(
+        text
+    )
+
+    manufacturer = extract_manufacturer(
+        text
+    )
+
+    batch_number = extract_batch_number(
+        text
+    )
+
+    expiry_date = extract_expiry_date(
+        text
+    )
+
 
     return {
+
         "product_name": product_name,
+
         "mrp": mrp,
-        "net_quantity": quantity,
-        "manufacturer_details": manufacturer
+
+        "net_quantity": net_quantity,
+
+        "manufacturer": manufacturer,
+
+        "manufacturer_details": manufacturer,
+
+        "batch_number": batch_number,
+
+        "expiry_date": expiry_date
     }
 
 
 # ============================================================
-# RULE-BASED VALIDATION
+# COMPLIANCE CHECK
 # ============================================================
 
-def validate_package(package_info):
+def create_compliance_result(info):
 
     checks = []
 
-    # Product Name
-    product_name = package_info["product_name"]
 
-    checks.append({
-        "field": "Product Name",
-        "passed": bool(product_name),
-        "message": (
-            "Product name detected"
-            if product_name
-            else "Product name not detected"
-        )
-    })
+    # --------------------------------------------------------
+    # PRODUCT NAME
+    # --------------------------------------------------------
 
+    if info.get("product_name"):
+
+        checks.append({
+
+            "field": "Product Name",
+
+            "status": "PASS",
+
+            "message": "Product Name detected"
+        })
+
+    else:
+
+        checks.append({
+
+            "field": "Product Name",
+
+            "status": "FAIL",
+
+            "message": "Product Name not detected"
+        })
+
+
+    # --------------------------------------------------------
     # MRP
-    mrp = package_info["mrp"]
+    # --------------------------------------------------------
 
-    checks.append({
-        "field": "MRP",
-        "passed": bool(mrp),
-        "message": (
-            "MRP detected"
-            if mrp
-            else "MRP not detected"
-        )
-    })
+    if info.get("mrp"):
 
-    # Net Quantity
-    quantity = package_info["net_quantity"]
+        checks.append({
 
-    checks.append({
-        "field": "Net Quantity",
-        "passed": bool(quantity),
-        "message": (
-            "Net quantity detected"
-            if quantity
-            else "Net quantity not detected"
-        )
-    })
+            "field": "MRP",
 
-    # Manufacturer
-    manufacturer = package_info["manufacturer_details"]
+            "status": "PASS",
 
-    checks.append({
-        "field": "Manufacturer Details",
-        "passed": bool(manufacturer),
-        "message": (
-            "Manufacturer details detected"
-            if manufacturer
-            else "Manufacturer details not detected"
-        )
-    })
+            "message": "MRP detected"
+        })
 
-    total_checks = len(checks)
+    else:
+
+        checks.append({
+
+            "field": "MRP",
+
+            "status": "FAIL",
+
+            "message": "MRP not detected"
+        })
+
+
+    # --------------------------------------------------------
+    # NET QUANTITY
+    # --------------------------------------------------------
+
+    if info.get("net_quantity"):
+
+        checks.append({
+
+            "field": "Net Quantity",
+
+            "status": "PASS",
+
+            "message": "Net Quantity detected"
+        })
+
+    else:
+
+        checks.append({
+
+            "field": "Net Quantity",
+
+            "status": "FAIL",
+
+            "message": "Net Quantity not detected"
+        })
+
+
+    # --------------------------------------------------------
+    # MANUFACTURER
+    # --------------------------------------------------------
+
+    if info.get("manufacturer"):
+
+        checks.append({
+
+            "field": "Manufacturer Details",
+
+            "status": "PASS",
+
+            "message": "Manufacturer Details detected"
+        })
+
+    else:
+
+        checks.append({
+
+            "field": "Manufacturer Details",
+
+            "status": "FAIL",
+
+            "message": "Manufacturer Details not detected"
+        })
+
+
+    # --------------------------------------------------------
+    # CALCULATE SCORE
+    # --------------------------------------------------------
 
     passed_checks = sum(
+
         1
         for check in checks
-        if check["passed"]
+        if check["status"] == "PASS"
     )
 
-    compliance_percentage = round(
-        (passed_checks / total_checks) * 100,
-        2
+
+    total_checks = len(
+        checks
     )
+
+
+    percentage = round(
+
+        (passed_checks / total_checks) * 100
+    )
+
+
+    if passed_checks == total_checks:
+
+        status = "COMPLIANT"
+
+    else:
+
+        status = "NON-COMPLIANT"
+
 
     missing_fields = [
+
         check["field"]
         for check in checks
-        if not check["passed"]
+        if check["status"] == "FAIL"
     ]
 
-    if compliance_percentage == 100:
-        status = "COMPLIANT"
-    else:
-        status = "REVIEW REQUIRED"
 
     return {
+
+        "checks": checks,
+
+        "compliance_percentage": percentage,
+
         "status": status,
+
         "passed_checks": passed_checks,
+
         "total_checks": total_checks,
-        "compliance_percentage": compliance_percentage,
-        "missing_fields": missing_fields,
-        "checks": checks
+
+        "missing_fields": missing_fields
     }
 
 
 # ============================================================
-# MAIN CHECK ENDPOINT
+# CHECK PACKAGE ENDPOINT
 # ============================================================
 
 @app.post("/check")
@@ -742,164 +1079,100 @@ async def check_package(
     file: UploadFile = File(...)
 ):
 
-    # --------------------------------------------------------
-    # VALIDATE FILE
-    # --------------------------------------------------------
-
-    if not file.filename:
-        raise HTTPException(
-            status_code=400,
-            detail="No image file selected"
-        )
-
-    allowed_extensions = {
-        ".jpg",
-        ".jpeg",
-        ".png",
-        ".webp"
-    }
-
-    extension = os.path.splitext(
-        file.filename
-    )[1].lower()
-
-    if extension not in allowed_extensions:
-        raise HTTPException(
-            status_code=400,
-            detail="Please upload a JPG, JPEG, PNG or WEBP image"
-        )
-
-    # --------------------------------------------------------
-    # READ IMAGE
-    # --------------------------------------------------------
-
     try:
+
+        # ----------------------------------------------------
+        # READ IMAGE
+        # ----------------------------------------------------
 
         image_bytes = await file.read()
 
+
         if not image_bytes:
-            raise HTTPException(
-                status_code=400,
-                detail="Uploaded image is empty"
-            )
 
-        image_array = np.frombuffer(
-            image_bytes,
-            dtype=np.uint8
+            return {
+
+                "success": False,
+
+                "message": "Empty image uploaded"
+            }
+
+
+        # ----------------------------------------------------
+        # PREPROCESS IMAGE
+        # ----------------------------------------------------
+
+        processed_image = preprocess_image(
+            image_bytes
         )
 
-        image = cv2.imdecode(
-            image_array,
-            cv2.IMREAD_COLOR
+
+        # ----------------------------------------------------
+        # OCR
+        # ----------------------------------------------------
+
+        ocr_text = perform_ocr(
+            processed_image
         )
 
-        if image is None:
-            raise HTTPException(
-                status_code=400,
-                detail="Unable to read uploaded image"
-            )
 
-    except HTTPException:
-        raise
+        # ----------------------------------------------------
+        # CLEAN OCR TEXT
+        # ----------------------------------------------------
 
-    except Exception as error:
-
-        raise HTTPException(
-            status_code=400,
-            detail=f"Image processing error: {str(error)}"
+        ocr_text = clean_text(
+            ocr_text
         )
 
-    # --------------------------------------------------------
-    # OCR
-    # --------------------------------------------------------
 
-    try:
+        # ----------------------------------------------------
+        # EXTRACT INFORMATION
+        # ----------------------------------------------------
 
-        raw_text = perform_ocr(image)
-
-        cleaned_text = clean_text(raw_text)
-
-    except Exception as error:
-
-        raise HTTPException(
-            status_code=500,
-            detail=f"OCR processing failed: {str(error)}"
+        information = extract_information(
+            ocr_text
         )
 
-    # --------------------------------------------------------
-    # OCR RESULT CHECK
-    # --------------------------------------------------------
 
-    if not cleaned_text:
+        # ----------------------------------------------------
+        # COMPLIANCE VALIDATION
+        # ----------------------------------------------------
+
+        validation = create_compliance_result(
+            information
+        )
+
+
+        # ----------------------------------------------------
+        # RETURN RESULT
+        # ----------------------------------------------------
 
         return {
-            "success": False,
-            "message": "No readable text detected in the image",
 
-            "ocr_text": "",
+            "success": True,
 
-            "extracted_information": {
-                "product_name": None,
-                "mrp": None,
-                "net_quantity": None,
-                "manufacturer_details": None
-            },
+            "filename": file.filename,
 
-            "validation": {
-                "status": "REVIEW REQUIRED",
-                "passed_checks": 0,
-                "total_checks": 4,
-                "compliance_percentage": 0,
-                "missing_fields": [
-                    "Product Name",
-                    "MRP",
-                    "Net Quantity",
-                    "Manufacturer Details"
-                ],
-                "checks": []
-            },
+            "ocr_text": ocr_text,
 
-            "confidence_score": 0
+            "extracted_information": information,
+
+            "validation": validation
         }
 
-    # --------------------------------------------------------
-    # EXTRACT PACKAGE INFORMATION
-    # --------------------------------------------------------
 
-    package_info = extract_package_information(
-        cleaned_text
-    )
+    except Exception as e:
 
-    # --------------------------------------------------------
-    # VALIDATE
-    # --------------------------------------------------------
+        return {
 
-    validation = validate_package(
-        package_info
-    )
+            "success": False,
 
-    # --------------------------------------------------------
-    # CONFIDENCE SCORE
-    # --------------------------------------------------------
+            "filename": file.filename,
 
-    confidence_score = validation[
-        "compliance_percentage"
-    ]
+            "message": str(e)
+        }
 
-    # --------------------------------------------------------
-    # FINAL RESPONSE
-    # --------------------------------------------------------
 
-    return {
-        "success": True,
-
-        "message": "Package processed successfully",
-
-        "ocr_text": cleaned_text,
-
-        "extracted_information": package_info,
-
-        "validation": validation,
-
-        "confidence_score": confidence_score
-    }
+# ============================================================
+# END
+# ============================================================
