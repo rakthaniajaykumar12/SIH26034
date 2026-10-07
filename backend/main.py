@@ -1,6 +1,7 @@
 import os
 import re
 import time
+import asyncio
 
 import cv2
 import numpy as np
@@ -49,7 +50,7 @@ app.add_middleware(
 # ============================================================
 
 @app.get("/")
-def root():
+async def root():
     return {
         "message": "Smart Package Compliance Checker Backend is Running!"
     }
@@ -60,7 +61,7 @@ def root():
 # ============================================================
 
 @app.get("/health")
-def health():
+async def health():
     return {
         "status": "OK"
     }
@@ -100,7 +101,7 @@ def resize_image(image, max_dimension=1400):
 
 def rotate_image(image, angle):
     """
-    Rotate image clockwise.
+    Rotate image.
     """
 
     if angle == 0:
@@ -137,13 +138,12 @@ def orientation_score(image):
 
     This is NOT the final OCR.
 
-    It is only used to determine which direction contains
-    the most readable package text.
+    It is only used to determine which direction
+    contains the most readable package text.
     """
 
     height, width = image.shape[:2]
 
-    # Small image for orientation testing
     max_dimension = 650
 
     if max(height, width) > max_dimension:
@@ -190,7 +190,6 @@ def orientation_score(image):
         useful_words = 0
         useful_numbers = 0
 
-        # Common package/legal-metrology words
         keywords = [
             "mrp",
             "price",
@@ -247,10 +246,7 @@ def orientation_score(image):
                 total_confidence += confidence
                 confidence_count += 1
 
-            # ------------------------------------------------
             # Readable words
-            # ------------------------------------------------
-
             alphabetic = re.sub(
                 r"[^A-Za-z]",
                 "",
@@ -260,10 +256,7 @@ def orientation_score(image):
             if len(alphabetic) >= 2:
                 readable_words += 1
 
-            # ------------------------------------------------
             # Useful package words
-            # ------------------------------------------------
-
             lower_word = word.lower()
 
             for keyword in keywords:
@@ -273,10 +266,7 @@ def orientation_score(image):
                     useful_words += 1
                     break
 
-            # ------------------------------------------------
             # Numbers
-            # ------------------------------------------------
-
             if re.search(
                 r"\d",
                 word
@@ -291,28 +281,21 @@ def orientation_score(image):
             confidence_count
         )
 
-        # ----------------------------------------------------
-        # SCORE
-        # ----------------------------------------------------
-
+        # Score
         score = 0
 
-        # OCR confidence
         score += average_confidence * 0.45
 
-        # Number of readable words
         score += min(
             readable_words * 2.5,
             30
         )
 
-        # Useful package terminology
         score += min(
             useful_words * 12,
             36
         )
 
-        # Numbers are useful on packages
         score += min(
             useful_numbers * 2,
             12
@@ -338,8 +321,6 @@ def detect_orientation(image):
     Tests all four directions using SMALL OCR.
 
     Only the best direction is sent to the final OCR.
-
-    Directions:
 
     0   = normal
     90  = clockwise
@@ -371,24 +352,12 @@ def detect_orientation(image):
             f"{score:.2f}"
         )
 
-    # --------------------------------------------------------
-    # Find best orientation
-    # --------------------------------------------------------
-
     best_angle = max(
         scores,
         key=scores.get
     )
 
     best_score = scores[best_angle]
-
-    # --------------------------------------------------------
-    # If scores are extremely close, prefer the orientation
-    # with more normal document dimensions.
-    #
-    # This prevents random selection when OCR sees almost
-    # no text.
-    # --------------------------------------------------------
 
     score_values = sorted(
         scores.values(),
@@ -402,11 +371,7 @@ def detect_orientation(image):
             score_values[1]
         )
 
-        # If OCR cannot distinguish the orientation,
-        # keep the original image rather than making
-        # a random aggressive rotation.
         if best_score < 15 and difference < 3:
-
             best_angle = 0
 
     rotated_image = rotate_image(
@@ -455,10 +420,7 @@ def perform_ocr(image):
         image
     )
 
-    # --------------------------------------------------------
     # Grayscale
-    # --------------------------------------------------------
-
     gray = cv2.cvtColor(
         image,
         cv2.COLOR_BGR2GRAY
@@ -471,10 +433,7 @@ def perform_ocr(image):
         0
     )
 
-    # --------------------------------------------------------
     # Final OCR
-    # --------------------------------------------------------
-
     text = pytesseract.image_to_string(
         gray,
         config="--oem 3 --psm 6",
@@ -528,10 +487,7 @@ def extract_product_name(text):
         if line.strip()
     ]
 
-    # --------------------------------------------------------
     # Explicit Product Name
-    # --------------------------------------------------------
-
     for line in lines:
 
         if "product name" in line.lower():
@@ -546,10 +502,7 @@ def extract_product_name(text):
             if value:
                 return value
 
-    # --------------------------------------------------------
     # Coconut Water recognition
-    # --------------------------------------------------------
-
     for line in lines:
 
         lower = line.lower()
@@ -564,10 +517,7 @@ def extract_product_name(text):
 
             return "Coconut Water"
 
-    # --------------------------------------------------------
     # General product recognition
-    # --------------------------------------------------------
-
     ignored = [
         "mrp",
         "price",
@@ -590,7 +540,6 @@ def extract_product_name(text):
 
     for line in lines:
 
-        # Product names usually have readable letters
         letters = re.sub(
             r"[^A-Za-z ]",
             "",
@@ -611,11 +560,12 @@ def extract_product_name(text):
         ):
             continue
 
-        # Ignore lines consisting mostly of numbers
-        if len(re.findall(
-            r"[A-Za-z]",
-            line
-        )) < 3:
+        if len(
+            re.findall(
+                r"[A-Za-z]",
+                line
+            )
+        ) < 3:
             continue
 
         possible.append(line)
@@ -632,7 +582,6 @@ def extract_product_name(text):
 
 def extract_mrp(text):
 
-    # Normalize MRP variants
     normalized = text
 
     normalized = re.sub(
@@ -642,32 +591,21 @@ def extract_mrp(text):
         flags=re.I
     )
 
-    # --------------------------------------------------------
-    # Pattern 1:
-    # MRP ₹70
-    # MRP Rs 70
-    # MRP 70
-    # --------------------------------------------------------
-
     patterns = [
 
         r"MRP\s*[:\-]?\s*"
         r"(?:₹|Rs\.?|INR|\$)?\s*"
         r"(\d{1,5}(?:\.\d{1,2})?)",
 
-        # ₹70
         r"₹\s*"
         r"(\d{1,5}(?:\.\d{1,2})?)",
 
-        # Rs 70
         r"Rs\.?\s*"
         r"(\d{1,5}(?:\.\d{1,2})?)",
 
-        # INR 70
         r"INR\s*"
         r"(\d{1,5}(?:\.\d{1,2})?)",
 
-        # $70
         r"\$\s*"
         r"(\d{1,5}(?:\.\d{1,2})?)"
     ]
@@ -695,10 +633,7 @@ def extract_mrp(text):
             except Exception:
                 pass
 
-    # --------------------------------------------------------
-    # Fallback: Search MRP line
-    # --------------------------------------------------------
-
+    # Fallback
     for line in normalized.splitlines():
 
         if "mrp" not in line.lower():
@@ -732,10 +667,6 @@ def extract_mrp(text):
 # ============================================================
 
 def extract_net_quantity(text):
-
-    # --------------------------------------------------------
-    # Explicit Net Quantity
-    # --------------------------------------------------------
 
     explicit_pattern = (
         r"(?:net\s*(?:qty|quantity)|"
@@ -776,10 +707,7 @@ def extract_net_quantity(text):
         except Exception:
             pass
 
-    # --------------------------------------------------------
     # General quantity
-    # --------------------------------------------------------
-
     general_pattern = (
         r"\b"
         r"(\d+(?:\.\d+)?)"
@@ -835,10 +763,7 @@ def extract_manufacturer(text):
         if line.strip()
     ]
 
-    # --------------------------------------------------------
     # Explicit manufacturer
-    # --------------------------------------------------------
-
     for index, line in enumerate(lines):
 
         lower = line.lower()
@@ -858,27 +783,61 @@ def extract_manufacturer(text):
                 return value
 
             if index + 1 < len(lines):
+                return lines[index + 1]
 
-                return lines[
-                    index + 1
-                ]
+    # Manufactured & Marketed by
+    for index, line in enumerate(lines):
 
-    # --------------------------------------------------------
+        lower = line.lower()
+
+        if (
+            "manufactured & marketed by" in lower
+            or "manufactured and marketed by" in lower
+            or "manufactured & marketed" in lower
+            or "manufactured and marketed" in lower
+        ):
+
+            value = re.sub(
+                r".*manufactured\s*(?:&|and)\s*marketed\s*by\s*[:\-]?\s*",
+                "",
+                line,
+                flags=re.I
+            ).strip()
+
+            if value and len(value) > 2:
+                return value
+
+            # Look at the next few lines for company name
+            for next_index in range(
+                index + 1,
+                min(index + 4, len(lines))
+            ):
+
+                candidate = lines[next_index].strip()
+
+                if (
+                    candidate
+                    and "customer" not in candidate.lower()
+                    and "care" not in candidate.lower()
+                ):
+                    return candidate
+
     # Known company recognition
-    # --------------------------------------------------------
-
     for line in lines:
 
         lower = line.lower()
 
         if "storia" in lower:
 
-            return line
+            # Prefer company-style lines
+            if (
+                "beverages" in lower
+                or "pvt" in lower
+                or "limited" in lower
+            ):
+                return line
 
-    # --------------------------------------------------------
     # Pvt Ltd / Limited
-    # --------------------------------------------------------
-
     for line in lines:
 
         lower = line.lower()
@@ -888,9 +847,15 @@ def extract_manufacturer(text):
             or "pvt ltd" in lower
             or "private limited" in lower
             or "limited" in lower
+            or "beverages" in lower
         ):
 
-            return line
+            if (
+                "customer" not in lower
+                and "care" not in lower
+                and "email" not in lower
+            ):
+                return line
 
     return None
 
@@ -903,9 +868,11 @@ def extract_batch(text):
 
     patterns = [
 
-        r"(?:batch|batch\s*no|"
-        r"batch\s*number|lot)"
+        r"(?:batch\s*no|"
+        r"batch\s*number|"
+        r"batch|lot)"
         r"\s*[:\-]?\s*"
+        r"(?:no\.?\s*)?"
         r"([A-Z0-9\/\-]+)"
     ]
 
@@ -919,7 +886,13 @@ def extract_batch(text):
 
         if match:
 
-            return match.group(1).strip()
+            value = match.group(1).strip()
+
+            # Avoid OCR returning only "No"
+            if value.lower() == "no":
+                continue
+
+            return value
 
     return None
 
@@ -1014,11 +987,8 @@ def check_compliance(
     )
 
     if percentage == 100:
-
         status = "COMPLIANT"
-
     else:
-
         status = "NON-COMPLIANT"
 
     return (
@@ -1031,7 +1001,199 @@ def check_compliance(
 
 
 # ============================================================
-# CHECK PACKAGE API
+# BLOCKING IMAGE PROCESSING
+# ============================================================
+# IMPORTANT:
+# OpenCV + Tesseract are blocking operations.
+# We run this function inside asyncio.to_thread()
+# so FastAPI remains responsive.
+# ============================================================
+
+def process_package(image):
+
+    request_start = time.time()
+
+    print()
+    print("=" * 60)
+    print("NEW PACKAGE CHECK")
+    print("=" * 60)
+
+    print(
+        f"Image size: "
+        f"{image.shape[1]} x "
+        f"{image.shape[0]}"
+    )
+
+    # --------------------------------------------------------
+    # OCR
+    # --------------------------------------------------------
+
+    raw_text, rotation = perform_ocr(
+        image
+    )
+
+    raw_text = clean_text(
+        raw_text
+    )
+
+    print()
+    print("OCR TEXT:")
+    print("-" * 40)
+    print(raw_text)
+    print("-" * 40)
+
+    # --------------------------------------------------------
+    # EXTRACT INFORMATION
+    # --------------------------------------------------------
+
+    product_name = extract_product_name(
+        raw_text
+    )
+
+    mrp = extract_mrp(
+        raw_text
+    )
+
+    net_quantity = extract_net_quantity(
+        raw_text
+    )
+
+    manufacturer = extract_manufacturer(
+        raw_text
+    )
+
+    batch = extract_batch(
+        raw_text
+    )
+
+    expiry = extract_expiry(
+        raw_text
+    )
+
+    # --------------------------------------------------------
+    # COMPLIANCE
+    # --------------------------------------------------------
+
+    (
+        checks,
+        passed,
+        total,
+        percentage,
+        status
+    ) = check_compliance(
+        product_name,
+        mrp,
+        net_quantity,
+        manufacturer
+    )
+
+    total_time = (
+        time.time()
+        - request_start
+    )
+
+    # --------------------------------------------------------
+    # PRINT RESULT
+    # --------------------------------------------------------
+
+    print()
+    print("RESULT")
+    print("-" * 40)
+
+    print(
+        f"Rotation: {rotation}°"
+    )
+
+    print(
+        f"Product Name: "
+        f"{product_name}"
+    )
+
+    print(
+        f"MRP: {mrp}"
+    )
+
+    print(
+        f"Net Quantity: "
+        f"{net_quantity}"
+    )
+
+    print(
+        f"Manufacturer: "
+        f"{manufacturer}"
+    )
+
+    print(
+        f"Batch: {batch}"
+    )
+
+    print(
+        f"Expiry: {expiry}"
+    )
+
+    print(
+        f"Compliance: "
+        f"{percentage}%"
+    )
+
+    print(
+        f"Status: {status}"
+    )
+
+    print(
+        f"TOTAL TIME: "
+        f"{total_time:.2f}s"
+    )
+
+    print("=" * 60)
+    print()
+
+    # --------------------------------------------------------
+    # JSON RESPONSE
+    # --------------------------------------------------------
+
+    return {
+
+        "success": True,
+
+        "product_name": product_name,
+
+        "mrp": mrp,
+
+        "net_quantity": net_quantity,
+
+        "manufacturer": manufacturer,
+
+        "batch": batch,
+
+        "expiry": expiry,
+
+        "rotation": rotation,
+
+        "compliance": {
+
+            "percentage": percentage,
+
+            "passed": passed,
+
+            "total": total,
+
+            "status": status,
+
+            "checks": checks
+        },
+
+        "ocr_text": raw_text,
+
+        "processing_time": round(
+            total_time,
+            2
+        )
+    }
+
+
+# ============================================================
+# ASYNC CHECK PACKAGE API
 # ============================================================
 
 @app.post("/check")
@@ -1039,15 +1201,24 @@ async def check_package(
     file: UploadFile = File(...)
 ):
 
-    request_start = time.time()
-
     try:
 
         # ----------------------------------------------------
-        # READ IMAGE
+        # READ IMAGE ASYNC
         # ----------------------------------------------------
 
         contents = await file.read()
+
+        if not contents:
+
+            return {
+                "success": False,
+                "error": "Empty image uploaded"
+            }
+
+        # ----------------------------------------------------
+        # DECODE IMAGE
+        # ----------------------------------------------------
 
         image_array = np.frombuffer(
             contents,
@@ -1066,187 +1237,23 @@ async def check_package(
                 "error": "Unable to read image"
             }
 
-        print()
-        print("=" * 60)
-        print("NEW PACKAGE CHECK")
-        print("=" * 60)
-
-        print(
-            f"Image size: "
-            f"{image.shape[1]} x "
-            f"{image.shape[0]}"
-        )
-
         # ----------------------------------------------------
-        # OCR
+        # RUN BLOCKING OCR IN BACKGROUND THREAD
+        # ----------------------------------------------------
+        #
+        # This is the important async change.
+        #
+        # Tesseract/OpenCV can take time.
+        # asyncio.to_thread() prevents them from blocking
+        # FastAPI's event loop.
         # ----------------------------------------------------
 
-        raw_text, rotation = perform_ocr(
+        result = await asyncio.to_thread(
+            process_package,
             image
         )
 
-        raw_text = clean_text(
-            raw_text
-        )
-
-        print()
-        print("OCR TEXT:")
-        print("-" * 40)
-        print(raw_text)
-        print("-" * 40)
-
-        # ----------------------------------------------------
-        # EXTRACT INFORMATION
-        # ----------------------------------------------------
-
-        product_name = extract_product_name(
-            raw_text
-        )
-
-        mrp = extract_mrp(
-            raw_text
-        )
-
-        net_quantity = extract_net_quantity(
-            raw_text
-        )
-
-        manufacturer = extract_manufacturer(
-            raw_text
-        )
-
-        batch = extract_batch(
-            raw_text
-        )
-
-        expiry = extract_expiry(
-            raw_text
-        )
-
-        # ----------------------------------------------------
-        # COMPLIANCE
-        # ----------------------------------------------------
-
-        (
-            checks,
-            passed,
-            total,
-            percentage,
-            status
-        ) = check_compliance(
-
-            product_name,
-
-            mrp,
-
-            net_quantity,
-
-            manufacturer
-        )
-
-        total_time = (
-            time.time()
-            - request_start
-        )
-
-        # ----------------------------------------------------
-        # PRINT RESULT
-        # ----------------------------------------------------
-
-        print()
-        print("RESULT")
-        print("-" * 40)
-
-        print(
-            f"Rotation: {rotation}°"
-        )
-
-        print(
-            f"Product Name: "
-            f"{product_name}"
-        )
-
-        print(
-            f"MRP: {mrp}"
-        )
-
-        print(
-            f"Net Quantity: "
-            f"{net_quantity}"
-        )
-
-        print(
-            f"Manufacturer: "
-            f"{manufacturer}"
-        )
-
-        print(
-            f"Batch: {batch}"
-        )
-
-        print(
-            f"Expiry: {expiry}"
-        )
-
-        print(
-            f"Compliance: "
-            f"{percentage}%"
-        )
-
-        print(
-            f"Status: {status}"
-        )
-
-        print(
-            f"TOTAL TIME: "
-            f"{total_time:.2f}s"
-        )
-
-        print("=" * 60)
-        print()
-
-        # ----------------------------------------------------
-        # JSON RESPONSE
-        # ----------------------------------------------------
-
-        return {
-
-            "success": True,
-
-            "product_name": product_name,
-
-            "mrp": mrp,
-
-            "net_quantity": net_quantity,
-
-            "manufacturer": manufacturer,
-
-            "batch": batch,
-
-            "expiry": expiry,
-
-            "rotation": rotation,
-
-            "compliance": {
-
-                "percentage": percentage,
-
-                "passed": passed,
-
-                "total": total,
-
-                "status": status,
-
-                "checks": checks
-            },
-
-            "ocr_text": raw_text,
-
-            "processing_time": round(
-                total_time,
-                2
-            )
-        }
+        return result
 
     except Exception as error:
 
@@ -1261,3 +1268,14 @@ async def check_package(
 
             "error": str(error)
         }
+
+
+# ============================================================
+# RUN WITH:
+#
+# python -m uvicorn main:app --reload
+#
+# OR:
+#
+# .\venv\Scripts\python.exe -m uvicorn main:app --reload
+# ============================================================
