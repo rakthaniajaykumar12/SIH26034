@@ -18,9 +18,9 @@ function App() {
   const streamRef = useRef(null);
   const fileInputRef = useRef(null);
 
-  // ---------------------------------------------------------
+  // =========================================================
   // FILE UPLOAD
-  // ---------------------------------------------------------
+  // =========================================================
 
   const handleFile = (file) => {
     if (!file) return;
@@ -47,9 +47,9 @@ function App() {
     }
   };
 
-  // ---------------------------------------------------------
+  // =========================================================
   // CAMERA
-  // ---------------------------------------------------------
+  // =========================================================
 
   const openCamera = async () => {
     setError("");
@@ -150,13 +150,15 @@ function App() {
     );
   };
 
-  // ---------------------------------------------------------
+  // =========================================================
   // START SCAN
-  // ---------------------------------------------------------
+  // =========================================================
 
   const startScan = async () => {
     if (!selectedImage) {
-      setError("Please upload or capture a package image first.");
+      setError(
+        "Please upload or capture a package image first."
+      );
       return;
     }
 
@@ -186,6 +188,8 @@ function App() {
 
       const data = await response.json();
 
+      console.log("Backend response:", data);
+
       setResult(data);
 
       setScreen("result");
@@ -200,9 +204,9 @@ function App() {
     }
   };
 
-  // ---------------------------------------------------------
+  // =========================================================
   // RESET
-  // ---------------------------------------------------------
+  // =========================================================
 
   const resetApp = () => {
     closeCamera();
@@ -224,9 +228,9 @@ function App() {
     setScreen("home");
   };
 
-  // ---------------------------------------------------------
+  // =========================================================
   // CLEANUP CAMERA
-  // ---------------------------------------------------------
+  // =========================================================
 
   useEffect(() => {
     return () => {
@@ -289,6 +293,7 @@ function App() {
             </p>
 
             <div className="feature-row">
+
               <div>
                 <span>✓</span>
                 OCR Extraction
@@ -303,6 +308,7 @@ function App() {
                 <span>✓</span>
                 Rule-Based Validation
               </div>
+
             </div>
 
           </section>
@@ -310,6 +316,7 @@ function App() {
           <section className="scanner-card">
 
             <div className="scanner-header">
+
               <div>
                 <h2>Scan Package</h2>
 
@@ -321,6 +328,7 @@ function App() {
               <div className="scanner-status">
                 READY
               </div>
+
             </div>
 
             <div className="upload-area">
@@ -385,6 +393,7 @@ function App() {
           <section className="info-cards">
 
             <div className="info-card">
+
               <div className="info-icon">◎</div>
 
               <h3>OCR Extraction</h3>
@@ -393,9 +402,11 @@ function App() {
                 Automatically extracts package
                 information from the image.
               </p>
+
             </div>
 
             <div className="info-card">
+
               <div className="info-icon">✓</div>
 
               <h3>Smart Validation</h3>
@@ -404,9 +415,11 @@ function App() {
                 Checks important package information
                 using predefined rules.
               </p>
+
             </div>
 
             <div className="info-card">
+
               <div className="info-icon">▣</div>
 
               <h3>Instant Results</h3>
@@ -415,6 +428,7 @@ function App() {
                 View compliance status and detected
                 information instantly.
               </p>
+
             </div>
 
           </section>
@@ -454,10 +468,15 @@ function App() {
       <div className="app">
 
         <header className="topbar">
+
           <div className="brand">
-            <div className="brand-icon">✓</div>
+
+            <div className="brand-icon">
+              ✓
+            </div>
 
             <div>
+
               <div className="brand-name">
                 COMPLICHECK
               </div>
@@ -465,7 +484,9 @@ function App() {
               <div className="brand-subtitle">
                 PACKAGE SCANNER
               </div>
+
             </div>
+
           </div>
 
           <button
@@ -474,11 +495,13 @@ function App() {
           >
             Start Over
           </button>
+
         </header>
 
         <main className="process-container">
 
           <div className="process-title">
+
             <div className="step-label">
               STEP 01
             </div>
@@ -491,6 +514,7 @@ function App() {
               Make sure the package information is
               clearly visible before scanning.
             </p>
+
           </div>
 
           <div className="preview-card">
@@ -568,9 +592,11 @@ function App() {
           <div className="scan-animation">
 
             <div className="scan-ring">
+
               <div className="scan-ring-inner">
                 <span>⌁</span>
               </div>
+
             </div>
 
             <div className="scan-line"></div>
@@ -624,39 +650,55 @@ function App() {
   // RESULT SCREEN
   // =========================================================
 
-  const information =
-  result?.extracted_information || {};
+  // Backend returns the extracted information directly
+  const information = result || {};
 
-const validation =
-  result?.validation || {};
+  // Backend returns compliance inside result.compliance
+  const compliance = result?.compliance || {};
 
-const checks =
-  validation?.checks || [];
+  // Backend returns checks as an object
+  const backendChecks = compliance?.checks || {};
 
-// Convert backend PASS/FAIL into frontend passed/failed
-const normalizedChecks = checks.map((check) => ({
-  ...check,
-  passed:
-    check.status === "PASS" ||
-    check.status === "PASSED" ||
-    check.passed === true
-}));
+  // Convert backend checks object into an array
+  const normalizedChecks = Object.entries(
+    backendChecks
+  ).map(([field, passed]) => ({
+    field,
+    passed: passed === true,
+    message: passed
+      ? `${field} detected successfully`
+      : `${field} was not detected`,
+  }));
 
-// Calculate passed checks directly from the actual checks
-const passedChecks = normalizedChecks.filter(
-  (check) => check.passed
-).length;
+  // Use backend's actual numbers
+  const passedChecks =
+    Number.isFinite(compliance?.passed)
+      ? compliance.passed
+      : normalizedChecks.filter(
+          (check) => check.passed
+        ).length;
 
-const totalChecks = normalizedChecks.length || 4;
+  const totalChecks =
+    Number.isFinite(compliance?.total)
+      ? compliance.total
+      : normalizedChecks.length || 4;
 
-// Calculate percentage from the checks
-const percentage =
-  totalChecks > 0
-    ? Math.round((passedChecks / totalChecks) * 100)
-    : 0;
+  const percentage =
+    Number.isFinite(compliance?.percentage)
+      ? compliance.percentage
+      : totalChecks > 0
+        ? Math.round(
+            (passedChecks / totalChecks) * 100
+          )
+        : 0;
 
-// Overall status
-const compliant = percentage === 100;
+  const compliant =
+    compliance?.status === "COMPLIANT" ||
+    percentage === 100;
+
+  const missingFields = normalizedChecks
+    .filter((check) => !check.passed)
+    .map((check) => check.field);
 
   return (
     <div className="app">
@@ -670,6 +712,7 @@ const compliant = percentage === 100;
           </div>
 
           <div>
+
             <div className="brand-name">
               COMPLICHECK
             </div>
@@ -677,6 +720,7 @@ const compliant = percentage === 100;
             <div className="brand-subtitle">
               COMPLIANCE RESULT
             </div>
+
           </div>
 
         </div>
@@ -707,15 +751,20 @@ const compliant = percentage === 100;
 
         <section className="result-grid">
 
-          {/* SCORE */}
+          {/* =================================================
+              SCORE
+          ================================================= */}
 
           <div
             className={`score-card ${
-              compliant ? "success" : "warning"
+              compliant
+                ? "success"
+                : "warning"
             }`}
           >
 
             <div className="score-circle">
+
               <div className="score-number">
                 {percentage}%
               </div>
@@ -723,11 +772,14 @@ const compliant = percentage === 100;
               <div className="score-text">
                 CHECKED
               </div>
+
             </div>
 
             <div
               className={`status-badge ${
-                compliant ? "status-good" : "status-warning"
+                compliant
+                  ? "status-good"
+                  : "status-warning"
               }`}
             >
               {compliant
@@ -741,12 +793,16 @@ const compliant = percentage === 100;
 
           </div>
 
-          {/* INFORMATION */}
+          {/* =================================================
+              INFORMATION
+          ================================================= */}
 
           <div className="information-card">
 
             <div className="card-heading">
+
               <div>
+
                 <h2>
                   Extracted Information
                 </h2>
@@ -754,9 +810,13 @@ const compliant = percentage === 100;
                 <p>
                   Detected from package image
                 </p>
+
               </div>
 
-              <span>OCR</span>
+              <span>
+                OCR
+              </span>
+
             </div>
 
             <InfoRow
@@ -775,10 +835,26 @@ const compliant = percentage === 100;
             />
 
             <InfoRow
-               label="Manufacturer Details"
-               value={
-                information.manufacturer ||
-                information.manufacturer_details
+              label="Manufacturer Details"
+              value={information.manufacturer}
+            />
+
+            <InfoRow
+              label="Batch Number"
+              value={information.batch}
+            />
+
+            <InfoRow
+              label="Expiry / Best Before"
+              value={information.expiry}
+            />
+
+            <InfoRow
+              label="Rotation Detected"
+              value={
+                information.rotation !== undefined
+                  ? `${information.rotation}°`
+                  : undefined
               }
             />
 
@@ -786,13 +862,16 @@ const compliant = percentage === 100;
 
         </section>
 
-        {/* CHECKS */}
+        {/* =================================================
+            COMPLIANCE CHECKS
+        ================================================= */}
 
         <section className="checks-card">
 
           <div className="card-heading">
 
             <div>
+
               <h2>
                 Compliance Checks
               </h2>
@@ -800,69 +879,76 @@ const compliant = percentage === 100;
               <p>
                 Rule-based validation results
               </p>
+
             </div>
 
             <span>
-              {checks.length || 4} CHECKS
+              {normalizedChecks.length || 4} CHECKS
             </span>
 
           </div>
 
           <div className="checks-list">
 
-            {normalizedChecks.map((check, index) => (
-
-              <div
-                className="check-row"
-                key={index}
-              >
+            {normalizedChecks.map(
+              (check, index) => (
 
                 <div
-                  className={`check-icon ${
-                    check.passed
-                      ? "check-pass"
-                      : "check-fail"
-                  }`}
+                  className="check-row"
+                  key={index}
                 >
-                  {check.passed ? "✓" : "!"}
+
+                  <div
+                    className={`check-icon ${
+                      check.passed
+                        ? "check-pass"
+                        : "check-fail"
+                    }`}
+                  >
+                    {check.passed
+                      ? "✓"
+                      : "!"}
+                  </div>
+
+                  <div className="check-content">
+
+                    <strong>
+                      {check.field}
+                    </strong>
+
+                    <span>
+                      {check.message}
+                    </span>
+
+                  </div>
+
+                  <div
+                    className={`check-status ${
+                      check.passed
+                        ? "passed"
+                        : "failed"
+                    }`}
+                  >
+                    {check.passed
+                      ? "PASSED"
+                      : "MISSING"}
+                  </div>
+
                 </div>
 
-                <div className="check-content">
-
-                  <strong>
-                    {check.field}
-                  </strong>
-
-                  <span>
-                    {check.message}
-                  </span>
-
-                </div>
-
-                <div
-                  className={`check-status ${
-                    check.passed
-                      ? "passed"
-                      : "failed"
-                  }`}
-                >
-                  {check.passed
-                    ? "PASSED"
-                    : "MISSING"}
-                </div>
-
-              </div>
-
-            ))}
+              )
+            )}
 
           </div>
 
         </section>
 
-        {/* MISSING */}
+        {/* =================================================
+            MISSING INFORMATION
+        ================================================= */}
 
         {!compliant &&
-          validation.missing_fields?.length > 0 && (
+          missingFields.length > 0 && (
 
             <div className="missing-box">
 
@@ -872,7 +958,7 @@ const compliant = percentage === 100;
 
               <div className="missing-tags">
 
-                {validation.missing_fields.map(
+                {missingFields.map(
                   (field) => (
                     <span key={field}>
                       {field}
@@ -885,7 +971,9 @@ const compliant = percentage === 100;
             </div>
           )}
 
-        {/* OCR */}
+        {/* =================================================
+            RAW OCR
+        ================================================= */}
 
         {result?.ocr_text && (
 
@@ -902,6 +990,10 @@ const compliant = percentage === 100;
           </details>
 
         )}
+
+        {/* =================================================
+            BOTTOM ACTION
+        ================================================= */}
 
         <div className="bottom-actions">
 
@@ -925,7 +1017,6 @@ const compliant = percentage === 100;
     </div>
   );
 }
-
 
 // =========================================================
 // INFORMATION ROW
@@ -951,7 +1042,6 @@ function InfoRow({ label, value }) {
   );
 }
 
-
 // =========================================================
 // CAMERA MODAL
 // =========================================================
@@ -970,6 +1060,7 @@ function CameraModal({
         <div className="camera-header">
 
           <div>
+
             <h2>
               Scan Package
             </h2>
@@ -977,6 +1068,7 @@ function CameraModal({
             <p>
               Position the package inside the frame
             </p>
+
           </div>
 
           <button
